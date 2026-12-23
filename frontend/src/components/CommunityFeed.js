@@ -27,7 +27,10 @@ const SAMPLE_POSTS = [
     baseLikes: 12,
     expressions: [
       { phrase: "wiped out", meaning: "완전히 지친, 녹초가 된" },
-      { phrase: "hit the spot", meaning: "(음식 등이) 딱 원하던 맛이다, 최고다" },
+      {
+        phrase: "hit the spot",
+        meaning: "(음식 등이) 딱 원하던 맛이다, 최고다",
+      },
     ],
   },
 ];
@@ -46,12 +49,15 @@ function AvatarCircle({ name, picture }) {
       />
     );
   }
-  return <div className="avatar">{(name || "A").slice(0, 1).toUpperCase()}</div>;
+  return (
+    <div className="avatar">{(name || "A").slice(0, 1).toUpperCase()}</div>
+  );
 }
 
 export default function CommunityFeed({
   savedVocab = [],
   onToggleVocab,
+  isLoggedIn = false,
 }) {
   const [posts, setPosts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -81,11 +87,17 @@ export default function CommunityFeed({
         const data = await res.json();
         const serverItems = Array.isArray(data.items) ? data.items : [];
 
+        // ← 여기 추가: 비로그인일 때는 isMine을 무조건 false로 처리
+        const normalized = serverItems.map((item) => ({
+          ...item,
+          isMine: Boolean(isLoggedIn && item.isMine),
+        }));
+
         // 다른 실제 사용자의 글이 아직 없으면 샘플 1개를 아래에 붙여 자연스럽게 유지
-        const hasOtherUsers = serverItems.some((item) => !item.isMine);
+        const hasOtherUsers = normalized.some((item) => !item.isMine);
         const merged = hasOtherUsers
-          ? serverItems
-          : [...serverItems, ...SAMPLE_POSTS];
+          ? normalized
+          : [...normalized, ...SAMPLE_POSTS];
 
         if (!cancelled) setPosts(merged);
       } catch (err) {
@@ -101,7 +113,7 @@ export default function CommunityFeed({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isLoggedIn]); // ← 여기 변경: [] → [isLoggedIn]
 
   const toggleLike = (id) => {
     setLikes((prev) => {
@@ -161,13 +173,17 @@ export default function CommunityFeed({
         </div>
       ) : (
         <div className="feed-grid">
-          {filtered.map((item) => {
-            const liked = !!likes[item.id];
+          {filtered.map((item, idx) => {
+            const itemKey =
+              item.id ||
+              item._id ||
+              `${item.dateKey || "post"}-${item.title || "item"}-${idx}`;
+            const liked = !!likes[itemKey];
             const likeCount = (item.baseLikes || 0) + (liked ? 1 : 0);
 
             return (
               <article
-                key={item.id}
+                key={itemKey}
                 className={item.isMine ? "feed-card mine" : "feed-card"}
               >
                 <div className="feed-meta">
@@ -190,13 +206,16 @@ export default function CommunityFeed({
                 {item.expressions?.length > 0 && (
                   <div className="feed-exprs">
                     <div className="expr-label">표현 줍기</div>
-                    {item.expressions.map((exp) => {
+                    {item.expressions.map((exp, expIdx) => {
                       const saved = savedVocab.some(
                         (v) =>
                           v.phrase.toLowerCase() === exp.phrase.toLowerCase(),
                       );
                       return (
-                        <div key={exp.phrase} className="pickup-row">
+                        <div
+                          key={`${itemKey}-${exp.phrase || "expr"}-${expIdx}`}
+                          className="pickup-row"
+                        >
                           <div className="pickup-text">
                             <strong>{exp.phrase}</strong>
                             <span>{exp.meaning}</span>
@@ -213,7 +232,9 @@ export default function CommunityFeed({
                                 phrase: exp.phrase,
                                 meaning: exp.meaning,
                                 source: item.title,
-                                sourceDateKey: item.isMine ? item.dateKey : null,
+                                sourceDateKey: item.isMine
+                                  ? item.dateKey
+                                  : null,
                               })
                             }
                           >
@@ -229,7 +250,7 @@ export default function CommunityFeed({
                   <button
                     type="button"
                     className={liked ? "like-btn active" : "like-btn"}
-                    onClick={() => toggleLike(item.id)}
+                    onClick={() => toggleLike(itemKey)}
                   >
                     ♡ {likeCount}
                   </button>

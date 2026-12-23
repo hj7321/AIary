@@ -1,1307 +1,284 @@
 "use client";
 
-import { useEffect, useEffectEvent, useState } from "react";
-import Image from "next/image";
-import { loadAccount } from "@/lib/account.mjs";
-import DiaryCalendar, { toDateKey } from "@/components/DiaryCalendar";
-import CommunityFeed from "@/components/CommunityFeed";
-import VocabReview from "@/components/VocabReview";
-import AuthButton from "@/components/AuthButton";
-import WeeklyReport from "@/components/WeeklyReport";
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import "./landing.css";
 
-const STORAGE_KEY = "aiary_entries_v1";
-const VOCAB_KEY = "aiary_vocab_v1";
-const MIGRATION_KEY = "aiary_pending_migration";
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
-const TOKEN_KEY = "aiary_token";
-const USER_KEY = "aiary_user";
-
-function readCache(key, fallback) {
-  try {
-    return JSON.parse(localStorage.getItem(key)) ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function cacheKey(key, user) {
-  return `${key}:${user?.id || "guest"}`;
-}
-
-function readAccountCache(user, initial) {
-  // 처음 실행한 계정에만 기존 캐시를 연결하고, 이관에 실패하면 다시 시도한다.
-  if (initial) {
-    for (const key of [STORAGE_KEY, VOCAB_KEY]) {
-      const legacy = localStorage.getItem(key);
-      const scoped = cacheKey(key, user);
-      if (legacy !== null && localStorage.getItem(scoped) === null) {
-        localStorage.setItem(cacheKey(MIGRATION_KEY, user), "1");
-        localStorage.setItem(scoped, legacy);
-        localStorage.removeItem(key);
-      }
-    }
-  }
-  return {
-    entries: readCache(cacheKey(STORAGE_KEY, user), {}),
-    vocab: readCache(cacheKey(VOCAB_KEY, user), []),
-  };
-}
-
-function getAuthHeaders(extra = {}) {
-  if (typeof window === "undefined") return extra;
-  const token = localStorage.getItem(TOKEN_KEY);
-  return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
-}
-
-const SAMPLE_DIARY = {
-  title: "Rainy Afternoon",
-  content:
-    "Today it was raining so hard. I forgot bringing my umbrella so I got wet in the morning. In the evening, I ate spicy ramen and felt very good.",
+const PREVIEW_TONES = {
+  casual: {
+    label: "일상 구어체",
+    text: "I grabbed an iced americano even though it was freezing outside, and somehow that tiny win turned my whole day around.",
+  },
+  professional: {
+    label: "비즈니스",
+    text: "Despite the cold weather, I took a brief break at a quiet café and resolved a persistent issue that had delayed my project for three days.",
+  },
+  native: {
+    label: "고급 이디엄",
+    text: "Braving the biting cold, I ducked into a quiet café and finally cracked a stubborn bug that had been driving me up the wall for days.",
+  },
 };
 
-const TONE_TABS = [
+const FLOW_STEPS = [
   {
-    key: "casual",
-    label: "일상 구어체",
-    desc: "친구·동료와 편하게 나누는 자연스러운 톤",
+    num: "01",
+    title: "영어 일기 작성",
+    desc: "부담 없이 오늘 있었던 일을 영어로 적어보세요. 달력에 하루의 기록과 연속 작성 일이 쌓입니다.",
   },
   {
-    key: "professional",
-    label: "비즈니스",
-    desc: "이메일·업무 공유에 어울리는 정제된 톤",
+    num: "02",
+    title: "문법 · 표현 구분 첨삭",
+    desc: "틀린 문법은 붉은 배지로, 더 자연스러운 표현 다듬기는 노란 배지로 분리해 3톤 리라이팅과 함께 보여줍니다.",
   },
   {
-    key: "native",
-    label: "고급 이디엄",
-    desc: "원어민 구동사·관용 표현이 녹아든 톤",
+    num: "03",
+    title: "ts-fsrs 간격 반복 복습",
+    desc: "마음에 드는 표현을 단어장에 담으면 망각곡선 알고리즘이 최적의 복습 타이밍에 카드로 다시 꺼내줍니다.",
+  },
+  {
+    num: "04",
+    title: "주간 영어 DNA 리포트",
+    desc: "최근 7일의 문법 vs 표현 비율과 핵심 오답노트를 한눈에 집계해 내 약점을 바로 점검합니다.",
   },
 ];
 
-function formatJournalDate(dateKey) {
-  if (!dateKey) return "";
-  const [y, m, d] = dateKey.split("-").map(Number);
-  return new Date(y, m - 1, d).toLocaleDateString("en-US", {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-  });
-}
+const FEATURES = [
+  {
+    badge: "첨삭",
+    title: "문법 교정과 표현 다듬기 분리",
+    desc: "실제로 틀린 문법과 원어민다운 뉘앙스 개선을 구분해 꼭 고쳐야 할 포인트만 빠르게 익힙니다.",
+  },
+  {
+    badge: "리라이팅",
+    title: "3톤 변환 · 적용 · 되돌리기",
+    desc: "일상 구어체·비즈니스·고급 이디엄 버전을 비교하고, 한 문장씩 또는 전체로 적용한 뒤 언제든 되돌립니다.",
+  },
+  {
+    badge: "복습",
+    title: "ts-fsrs 기반 플래시카드",
+    desc: "다시·어려움·알맞음·쉬움 4단계 평가만으로 다음 복습 간격이 자동 계산되며 한국어 뜻은 DB에 캐시됩니다.",
+  },
+  {
+    badge: "분석",
+    title: "주간 영어 DNA 리포트",
+    desc: "추가 AI 호출 비용 없이 최근 7일의 작성량·교정 비율·핵심 문법 오답노트를 즉시 집계합니다.",
+  },
+  {
+    badge: "커뮤니티",
+    title: "모두의 일기 표현 줍기",
+    desc: "공개로 설정된 일기 피드를 둘러보며 다른 학습자의 자연스러운 표현을 내 단어장으로 담아옵니다.",
+  },
+  {
+    badge: "계정",
+    title: "Google 로그인 & 영구 저장",
+    desc: "Google ID 토큰 검증과 JWT 인증으로 계정별 일기·단어장·복습 기록을 MongoDB에 안전하게 분리 저장합니다.",
+  },
+];
 
-function formatTime(iso) {
-  if (!iso) return "";
-  return new Date(iso).toLocaleTimeString("ko-KR", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-// 기존 단일 result 저장 포맷도 history 배열로 자동 호환
-function normalizeHistory(entry) {
-  if (!entry) return [];
-  if (Array.isArray(entry.history)) return entry.history;
-  if (entry.result) {
-    return [
-      {
-        id: entry.updatedAt || "legacy-1",
-        createdAt: entry.updatedAt || new Date().toISOString(),
-        plan: entry.result.rewrites ? "pro" : "free",
-        result: entry.result,
-      },
-    ];
-  }
-  return [];
-}
-
-export default function Home() {
-  const [view, setView] = useState("diary");
-  const [calOpen, setCalOpen] = useState(false);
-  const [entries, setEntries] = useState({});
-  const [vocab, setVocab] = useState([]);
-  const [selectedDateKey, setSelectedDateKey] = useState("");
-
-  const [title, setTitle] = useState("");
-  const [content, setContent] = useState("");
-  const [isPublic, setIsPublic] = useState(true);
-  const [plan, setPlan] = useState("pro");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-
-  const [history, setHistory] = useState([]);
-  const [activeHistoryIdx, setActiveHistoryIdx] = useState(0);
-  const [showCommentKo, setShowCommentKo] = useState(false);
-  const [appliedNotice, setAppliedNotice] = useState("");
-  const [undoStack, setUndoStack] = useState([]);
-  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
-  const [selectedVocab, setSelectedVocab] = useState(null);
-  const [meaningVisible, setMeaningVisible] = useState(false);
-  const [meaningLoading, setMeaningLoading] = useState(false);
-
-  const [activeTone, setActiveTone] = useState("casual");
-  const [accent, setAccent] = useState("en-US");
-  const [speaking, setSpeaking] = useState(false);
-  const [copied, setCopied] = useState(false);
-
-  const [vocabTab, setVocabTab] = useState("list"); // "list" | "review"
-  const [dueCount, setDueCount] = useState(null);
-  const [user, setUser] = useState(null);
-  const [syncAttempt, setSyncAttempt] = useState(0);
-  const [syncFailed, setSyncFailed] = useState(false);
-
-  const activeRecord = history[activeHistoryIdx] || null;
-  const result = activeRecord?.result || null;
-
-  const applyAccount = useEffectEvent((data) => {
-    const dateKey = selectedDateKey || toDateKey(new Date());
-    const previous = entries[dateKey];
-    // 동기화를 기다리는 동안 날짜를 바꾸거나 작성한 초안을 보호한다.
-    if (
-      title === (previous?.title || "") &&
-      content === (previous?.content || "") &&
-      isPublic === (previous?.isPublic ?? true)
-    ) {
-      const entry = data.entries[dateKey];
-      setTitle(entry?.title || "");
-      setContent(entry?.content || "");
-      setIsPublic(entry?.isPublic ?? true);
-      setHistory(normalizeHistory(entry));
-      setActiveHistoryIdx(0);
-    }
-    setSelectedDateKey(dateKey);
-    setEntries(data.entries);
-    setVocab(data.vocab);
-    setDueCount(null);
-  });
+export default function LandingPage() {
+  const [tone, setTone] = useState("casual");
+  const [activeStep, setActiveStep] = useState(0);
+  const [hoveredStep, setHoveredStep] = useState(null);
 
   useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-
-    async function sync() {
-      if (signal.aborted) return;
-      try {
-        const savedUser = readCache(USER_KEY, null);
-        const cache = readAccountCache(savedUser, syncAttempt === 0);
-        const migrationKey = cacheKey(MIGRATION_KEY, savedUser);
-        setUser(savedUser);
-        applyAccount(cache);
-
-        const data = await loadAccount(API_BASE, {
-          userId: savedUser?.id,
-          headers: getAuthHeaders(),
-          signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-          migration: localStorage.getItem(migrationKey) ? cache : null,
-        });
-        if (signal.aborted) return;
-
-        applyAccount(data);
-        localStorage.setItem(
-          cacheKey(STORAGE_KEY, savedUser),
-          JSON.stringify(data.entries),
-        );
-        localStorage.setItem(
-          cacheKey(VOCAB_KEY, savedUser),
-          JSON.stringify(data.vocab),
-        );
-        localStorage.removeItem(migrationKey);
-      } catch {
-        if (!signal.aborted) setSyncFailed(true);
-      }
-    }
-
-    // 개발 모드에서 바로 정리되는 첫 effect는 이관 요청을 보내지 않는다.
-    queueMicrotask(sync);
-    return () => controller.abort();
-  }, [syncAttempt]);
-
-  const retrySync = () => {
-    setSyncFailed(false);
-    setSyncAttempt((attempt) => attempt + 1);
-  };
-
-  const persistEntries = (next) => {
-    setEntries(next);
-    localStorage.setItem(cacheKey(STORAGE_KEY, user), JSON.stringify(next));
-  };
-
-  const changeAccount = (nextUser) => {
-    setUser(nextUser);
-    setEntries({});
-    setVocab([]);
-    setTitle("");
-    setContent("");
-    setIsPublic(true);
-    setHistory([]);
-    setSelectedVocab(null);
-    setDueCount(null);
-    setError("");
-    setAppliedNotice("");
-    setUndoStack([]);
-    setShowCommentKo(false);
-    retrySync();
-  };
-
-  const handleLoginSuccess = (token, userData) => {
-    localStorage.setItem(TOKEN_KEY, token);
-    localStorage.setItem(USER_KEY, JSON.stringify(userData));
-    changeAccount(userData);
-  };
-
-  const handleLogout = () => {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
-    changeAccount(null);
-  };
-
-  // 저장/해제 토글
-  const handleToggleVocab = (item) => {
-    const exists = vocab.some(
-      (v) => v.phrase.toLowerCase() === item.phrase.toLowerCase(),
-    );
-    const next = exists
-      ? vocab.filter(
-          (v) => v.phrase.toLowerCase() !== item.phrase.toLowerCase(),
-        )
-      : [{ ...item, savedAt: new Date().toISOString() }, ...vocab];
-    setVocab(next);
-    localStorage.setItem(cacheKey(VOCAB_KEY, user), JSON.stringify(next));
-    fetch(`${API_BASE}/api/vocab`, {
-      method: exists ? "DELETE" : "POST",
-      headers: getAuthHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(exists ? { phrase: item.phrase } : item),
-    }).catch((err) => console.error("vocab sync error:", err));
-  };
-
-  const handleRemoveVocab = (phrase) => {
-    const next = vocab.filter((v) => v.phrase !== phrase);
-    setVocab(next);
-    localStorage.setItem(cacheKey(VOCAB_KEY, user), JSON.stringify(next));
-    fetch(`${API_BASE}/api/vocab`, {
-      method: "DELETE",
-      headers: getAuthHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ phrase }),
-    }).catch((err) => console.error("vocab delete error:", err));
-  };
-
-  const openVocabModal = (item) => {
-    setSelectedVocab(item);
-    setMeaningVisible(false);
-  };
-
-  const handleRevealMeaningKo = async () => {
-    if (!selectedVocab) return;
-    if (meaningVisible) {
-      setMeaningVisible(false);
-      return;
-    }
-
-    // 이미 한국어 뜻이 저장돼 있으면 API 호출 없이 바로 표시
-    if (selectedVocab.meaningKo) {
-      setMeaningVisible(true);
-      return;
-    }
-
-    setMeaningLoading(true);
-    try {
-      const res = await fetch(`${API_BASE}/api/vocab/translate`, {
-        method: "POST",
-        headers: getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ phrase: selectedVocab.phrase }),
-      });
-      const json = await res.json();
-      if (!res.ok || json.status !== "success") {
-        throw new Error(json.error || "뜻을 불러오지 못했어요.");
-      }
-
-      const meaningKo = json.data.meaningKo;
-      const updated = { ...selectedVocab, meaningKo };
-      setSelectedVocab(updated);
-
-      // localStorage 단어장에도 캐시 저장
-      const next = vocab.map((v) =>
-        v.phrase === selectedVocab.phrase ? updated : v,
-      );
-      setVocab(next);
-      localStorage.setItem(cacheKey(VOCAB_KEY, user), JSON.stringify(next));
-      fetch(`${API_BASE}/api/vocab/meaning`, {
-        method: "PATCH",
-        headers: getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          phrase: selectedVocab.phrase,
-          meaningKo: updated.meaningKo,
-        }),
-      }).catch((err) => console.error("meaning sync error:", err));
-      setMeaningVisible(true);
-    } catch (err) {
-      alert(err.message);
-    } finally {
-      setMeaningLoading(false);
-    }
-  };
-
-  const handleSelectDate = (
-    dateKey,
-    targetHistoryId = null,
-    fallbackPhrase = "",
-  ) => {
-    window.speechSynthesis?.cancel();
-    setSpeaking(false);
-    setError("");
-    setShowCommentKo(false);
-    setAppliedNotice("");
-    setUndoStack([]);
-    setSelectedDateKey(dateKey);
-    setView("diary");
-    setCalOpen(false);
-
-    const existing = entries[dateKey];
-    setTitle(existing?.title || "");
-    setContent(existing?.content || "");
-    setIsPublic(existing?.isPublic ?? true);
-    const nextHistory = normalizeHistory(existing);
-    setHistory(nextHistory);
-
-    let targetIdx = 0;
-    if (targetHistoryId != null) {
-      const found = nextHistory.findIndex(
-        (r) => (r?.id ?? r?.createdAt) === targetHistoryId,
-      );
-      if (found >= 0) targetIdx = found;
-    } else if (fallbackPhrase) {
-      const found = nextHistory.findIndex((r) =>
-        JSON.stringify(r?.result || "").includes(fallbackPhrase),
-      );
-      if (found >= 0) targetIdx = found;
-    }
-
-    setActiveHistoryIdx(targetIdx);
-    setActiveTone("casual");
-  };
-
-  const handleDeleteEntry = () => {
-    if (!selectedDateKey || !entries[selectedDateKey]) return;
-    const next = { ...entries };
-    delete next[selectedDateKey];
-    persistEntries(next);
-    fetch(`${API_BASE}/api/diaries/${encodeURIComponent(selectedDateKey)}`, {
-      method: "DELETE",
-      headers: getAuthHeaders(),
-    }).catch((err) => console.error("diary delete error:", err));
-    setTitle("");
-    setContent("");
-    setHistory([]);
-    setActiveHistoryIdx(0);
-    setShowCommentKo(false);
-    setUndoStack([]);
-    setAppliedNotice("");
-    setDeleteModalOpen(false);
-  };
-
-  // 원문 변경만 저장 (첨삭 히스토리는 그대로 유지)
-  const updateCurrentEntry = (patch) => {
-    if (!selectedDateKey) return;
-    const existing = entries[selectedDateKey] || {};
-    const merged = { ...existing, ...patch };
-    persistEntries({
-      ...entries,
-      [selectedDateKey]: merged,
-    });
-    fetch(`${API_BASE}/api/diaries/${encodeURIComponent(selectedDateKey)}`, {
-      method: "PUT",
-      headers: getAuthHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(merged),
-    }).catch((err) => console.error("diary save error:", err));
-  };
-
-  // 버전 전체 적용 (되돌리기 스택에 이전 본문 저장)
-  const handleApplyCorrections = (text, label) => {
-    if (!text || text === content) return;
-    setUndoStack((prev) => [content, ...prev]);
-    setContent(text);
-    updateCurrentEntry({ content: text });
-    setAppliedNotice(`${label}으로 일기 본문을 변경했어요.`);
-  };
-
-  // 한 문장만 교체 적용
-  const handleApplySingleSentence = (original, corrected) => {
-    if (!original || !corrected || !content.includes(original)) {
-      setAppliedNotice("현재 일기 본문에서 해당 원문을 찾지 못했어요.");
-      return;
-    }
-    const nextText = content.replace(original, corrected);
-    setUndoStack((prev) => [content, ...prev]);
-    setContent(nextText);
-    updateCurrentEntry({ content: nextText });
-    setAppliedNotice("선택한 문장을 교정된 표현으로 바꿨어요.");
-  };
-
-  // 직전 본문으로 되돌리기
-  const handleUndoContent = () => {
-    if (undoStack.length === 0) return;
-    const [prevText, ...rest] = undoStack;
-    setUndoStack(rest);
-    setContent(prevText);
-    updateCurrentEntry({ content: prevText });
-    setAppliedNotice(rest.length === 0 ? "" : "이전 문장으로 되돌렸어요.");
-  };
-
-  const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0;
-
-  const handleAnalyze = async (e) => {
-    e.preventDefault();
-    if (!content.trim()) {
-      setError("영어 일기 내용을 먼저 입력해 주세요.");
-      return;
-    }
-
-    window.speechSynthesis?.cancel();
-    setSpeaking(false);
-    setShowCommentKo(false);
-    setAppliedNotice("");
-    setLoading(true);
-    setError("");
-
-    try {
-      const res = await fetch(`${API_BASE}/api/diary/analyze`, {
-        method: "POST",
-        headers: getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          title: title.trim(),
-          content: content.trim(),
-          plan,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok || json.status !== "success") {
-        throw new Error(json.error || "첨삭 요청에 실패했습니다.");
-      }
-
-      // 기존 히스토리 맨 앞에 새 첨삭 누적 (이전 노트·조언 보존)
-      const newRecord = {
-        id: `${Date.now()}`,
-        createdAt: new Date().toISOString(),
-        plan,
-        result: json.data,
-      };
-      const nextHistory = [newRecord, ...history];
-      setHistory(nextHistory);
-      setActiveHistoryIdx(0);
-      setActiveTone("casual");
-
-      updateCurrentEntry({
-        title: title.trim(),
-        content: content.trim(),
-        isPublic,
-        history: nextHistory,
-      });
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const speak = (text) => {
-    if (!window.speechSynthesis || !text) return;
-    if (speaking) {
-      window.speechSynthesis.cancel();
-      setSpeaking(false);
-      return;
-    }
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = accent;
-    utterance.rate = 0.92;
-    utterance.onend = () => setSpeaking(false);
-    utterance.onerror = () => setSpeaking(false);
-    setSpeaking(true);
-    window.speechSynthesis.speak(utterance);
-  };
-
-  const handleCopy = async (text) => {
-    if (!text) return;
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1600);
-  };
-
-  const activeToneInfo = TONE_TABS.find((t) => t.key === activeTone);
-  const fullCorrectedText = (result?.corrections || [])
-    .map((c) => c.correctedSentence)
-    .join(" ");
+    if (hoveredStep !== null) return;
+    const timer = setInterval(() => {
+      setActiveStep((prev) => (prev + 1) % FLOW_STEPS.length);
+    }, 2200);
+    return () => clearInterval(timer);
+  }, [hoveredStep]);
 
   return (
-    <div className="journal-shell">
-      <aside className="forest-rail">
-        <div className="rail-top-row">
-          <div className="rail-brand">
-            <Image
-              src="/aiary.svg"
-              alt=""
-              width={29}
-              height={29}
-              loading="eager"
-            />
-            <span>AIary</span>
-          </div>
-
-          <button
-            type="button"
-            className={
-              calOpen ? "mobile-cal-toggle active" : "mobile-cal-toggle"
-            }
-            onClick={() => setCalOpen((prev) => !prev)}
-            aria-label="달력 열기/닫기"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
-              <rect
-                x="3"
-                y="4"
-                width="18"
-                height="18"
-                rx="3"
-                stroke="currentColor"
-                strokeWidth="2"
+    <div className="lp-root">
+      {/* 상단 내비게이션 */}
+      <header className="lp-header">
+        <div className="lp-header-inner">
+          <Link href="/" className="lp-brand">
+            <span className="lp-logo-mark">
+              <img
+                src="/aiary.svg"
+                alt=""
+                width={28}
+                height={28}
+                className="lp-logo-svg"
               />
-              <path
-                d="M16 2v4M8 2v4M3 10h18"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-            </svg>
-            <span>
-              {selectedDateKey
-                ? selectedDateKey.slice(5).replace("-", "/")
-                : "달력"}
             </span>
-          </button>
+            <span className="lp-brand-name">AIary</span>
+          </Link>
+
+          <nav className="lp-nav">
+            <a href="#flow">학습 흐름</a>
+            <a href="#features">주요 기능</a>
+            <a
+              href="https://github.com/hj7321/AIary"
+              target="_blank"
+              rel="noreferrer"
+            >
+              GitHub
+            </a>
+          </nav>
+
+          <Link
+            href="/journal"
+            className="lp-btn lp-btn-primary lp-btn-sm lp-btn-shine"
+          >
+            일기 쓰러 가기 →
+          </Link>
         </div>
+      </header>
 
-        <nav className="rail-nav">
-          <button
-            type="button"
-            className={view === "diary" ? "rail-link active" : "rail-link"}
-            onClick={() => setView("diary")}
-          >
-            <span>내 일기장</span>
-          </button>
-          <button
-            type="button"
-            className={view === "community" ? "rail-link active" : "rail-link"}
-            onClick={() => setView("community")}
-          >
-            <span>모두의 일기</span>
-          </button>
-          <button
-            type="button"
-            className={view === "vocab" ? "rail-link active" : "rail-link"}
-            onClick={() => setView("vocab")}
-          >
-            <span>내 단어장</span>
-            {vocab.length > 0 && (
-              <span className="rail-count">{vocab.length}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            className={view === "report" ? "rail-link active" : "rail-link"}
-            onClick={() => setView("report")}
-          >
-            <span>주간 리포트</span>
-          </button>
-        </nav>
-
-        {syncFailed && (
-          <div className="rail-sync" role="status">
-            <span>일기와 단어장을 동기화하지 못했어요.</span>
-            <button type="button" onClick={retrySync}>
-              다시 시도
-            </button>
+      <main>
+        {/* 히어로 섹션 */}
+        <section className="lp-hero">
+          <div className="lp-hero-copy">
+            <span className="lp-eyebrow">AI 영어 일기 첨삭 저널 · v2.0</span>
+            <h1 className="lp-h1">
+              오늘 쓴 영어 일기,
+              <br />
+              다듬고 기억해 내 표현으로
+            </h1>
+            <p className="lp-lead">
+              AIary는 문법 교정과 자연스러운 표현 다듬기를 구분해 첨삭하고,
+              마음에 드는 표현을 <strong>ts-fsrs 간격 반복 복습</strong>과{" "}
+              <strong>주간 영어 DNA 리포트</strong>까지 이어주는 에디토리얼 학습
+              저널입니다.
+            </p>
+            <div className="lp-hero-actions">
+              <Link
+                href="/journal"
+                className="lp-btn lp-btn-primary lp-btn-shine"
+              >
+                무료로 시작하기
+              </Link>
+              <a href="#features" className="lp-btn lp-btn-outline">
+                주요 기능 보기
+              </a>
+            </div>
           </div>
-        )}
 
-        <div
-          className={calOpen ? "rail-calendar-slot open" : "rail-calendar-slot"}
-        >
-          <DiaryCalendar
-            selectedDateKey={selectedDateKey}
-            entries={entries}
-            onSelectDate={handleSelectDate}
-          />
-        </div>
+          {/* 인터랙티브 저널 미리보기 카드 */}
+          <div
+            className="lp-preview-card"
+            aria-label="AIary 첨삭 화면 미리보기"
+          >
+            <div className="lp-preview-top">
+              <span className="lp-preview-date">
+                Saturday, December 19, 2026
+              </span>
+              <span className="lp-preview-chip">문법 1 · 표현 1</span>
+            </div>
 
-        {result?.modelUsed && (
-          <div className="rail-model">
-            <span className="rail-dot" />
-            {result.modelUsed}
-          </div>
-        )}
-
-        <AuthButton
-          user={user}
-          onLoginSuccess={handleLoginSuccess}
-          onLogout={handleLogout}
-        />
-      </aside>
-
-      <main className="paper-canvas">
-        {view === "diary" && (
-          <div className="journal-column">
-            <header className="journal-top">
-              <div className="journal-date">
-                {selectedDateKey ? formatJournalDate(selectedDateKey) : ""}
-              </div>
-              <div className="journal-top-actions">
-                {entries[selectedDateKey] && (
-                  <button
-                    type="button"
-                    className="text-btn danger"
-                    onClick={() => setDeleteModalOpen(true)}
-                  >
-                    삭제
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="text-btn"
-                  onClick={() => {
-                    setTitle(SAMPLE_DIARY.title);
-                    setContent(SAMPLE_DIARY.content);
-                    setError("");
-                  }}
-                >
-                  예시 일기 채우기
-                </button>
-              </div>
-            </header>
-
-            <form onSubmit={handleAnalyze} className="paper-form">
-              <input
-                type="text"
-                className="journal-title-input"
-                placeholder="오늘의 제목을 적어보세요"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-              <textarea
-                className="journal-body-input"
-                placeholder="Write about your day in English..."
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                rows={7}
-              />
-
-              {error && <div className="journal-error">{error}</div>}
-              {(appliedNotice || undoStack.length > 0) && (
-                <div className="applied-toast row">
-                  <span>
-                    {appliedNotice || "이전 일기 본문으로 되돌릴 수 있어요."}
-                  </span>
-                  {undoStack.length > 0 && (
-                    <button
-                      type="button"
-                      className="undo-btn"
-                      onClick={handleUndoContent}
-                    >
-                      ↩ 되돌리기 ({undoStack.length})
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="journal-toolbar">
-                <div className="toolbar-left">
-                  <span className="word-counter">{wordCount} words</span>
-                  <span className="tb-sep" />
-                  <label className="public-switch">
-                    <input
-                      type="checkbox"
-                      checked={isPublic}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setIsPublic(checked);
-                        if (entries[selectedDateKey]) {
-                          updateCurrentEntry({ isPublic: checked });
-                        }
-                      }}
-                    />
-                    <span>모두의 일기에 공개</span>
-                  </label>
-                </div>
-
-                <div className="toolbar-right">
-                  <div className="plan-help">
-                    <button
-                      type="button"
-                      className="help-icon-btn"
-                      aria-label="Free와 Pro 차이 보기"
-                    >
-                      ?
-                    </button>
-                    <div className="plan-tooltip" role="tooltip">
-                      <div className="tt-row">
-                        <strong>Free</strong>
-                        <span>문장별 교정 · AI 코멘트</span>
-                      </div>
-                      <div className="tt-row pro">
-                        <strong>Pro</strong>
-                        <span>
-                          Free 전체 + 3톤 리라이팅(일상·비즈니스·고급)
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mode-switch">
-                    <button
-                      type="button"
-                      className={plan === "free" ? "active" : ""}
-                      onClick={() => setPlan("free")}
-                    >
-                      Free
-                    </button>
-                    <button
-                      type="button"
-                      className={plan === "pro" ? "active" : ""}
-                      onClick={() => setPlan("pro")}
-                    >
-                      Pro
-                    </button>
-                  </div>
-
-                  <button
-                    type="submit"
-                    className="forest-btn"
-                    disabled={loading}
-                  >
-                    {loading ? "읽고 다듬는 중..." : "첨삭받기"}
-                  </button>
-                </div>
-              </div>
-            </form>
-
-            {loading && (
-              <section className="report-section">
-                <div className="sk-line wide" />
-                <div className="sk-line mid" />
-                <div className="sk-line short" />
-              </section>
-            )}
-
-            {result && !loading && (
-              <section className="report-section">
-                {/* 첨삭 히스토리 선택기 (2회 이상 누적 시 표시) */}
-                {history.length > 1 && (
-                  <div className="history-bar">
-                    <span className="history-label">첨삭 히스토리</span>
-                    <div className="history-chips">
-                      {history.map((rec, idx) => (
-                        <button
-                          key={rec.id}
-                          type="button"
-                          className={
-                            idx === activeHistoryIdx
-                              ? "history-chip active"
-                              : "history-chip"
-                          }
-                          onClick={() => {
-                            setActiveHistoryIdx(idx);
-                            setShowCommentKo(false);
-                            setActiveTone("casual");
-                          }}
-                        >
-                          #{history.length - idx} · {formatTime(rec.createdAt)}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* AI Coach's Note + 한국어 해석 토글 */}
-                <div className="coach-quote">
-                  <div className="coach-top">
-                    <span className="quote-label">AI Coach’s Note</span>
-                    {result.commentKo && (
-                      <button
-                        type="button"
-                        className={
-                          showCommentKo
-                            ? "outline-btn active mini"
-                            : "outline-btn mini"
-                        }
-                        onClick={() => setShowCommentKo((prev) => !prev)}
-                      >
-                        {showCommentKo ? "해석 숨기기" : "한국어 해석"}
-                      </button>
-                    )}
-                  </div>
-                  <p>{result.comment}</p>
-                  {showCommentKo && result.commentKo && (
-                    <p className="coach-ko">{result.commentKo}</p>
-                  )}
-                  {result.grammarPatterns?.length > 0 && (
-                    <div className="tag-strip">
-                      {result.grammarPatterns.map((tag) => (
-                        <span key={tag} className="sage-tag">
-                          #{tag}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* 3톤 리라이팅 */}
-                {result.rewrites ? (
-                  <div className="tone-section">
-                    <div className="tone-bar">
-                      <div className="tone-tabs">
-                        {TONE_TABS.map((t) => (
-                          <button
-                            key={t.key}
-                            type="button"
-                            className={
-                              activeTone === t.key
-                                ? "tone-tab active"
-                                : "tone-tab"
-                            }
-                            onClick={() => {
-                              window.speechSynthesis?.cancel();
-                              setSpeaking(false);
-                              setActiveTone(t.key);
-                            }}
-                          >
-                            {t.label}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="accent-switch">
-                        <button
-                          type="button"
-                          className={accent === "en-US" ? "active" : ""}
-                          onClick={() => setAccent("en-US")}
-                        >
-                          US
-                        </button>
-                        <button
-                          type="button"
-                          className={accent === "en-GB" ? "active" : ""}
-                          onClick={() => setAccent("en-GB")}
-                        >
-                          UK
-                        </button>
-                      </div>
-                    </div>
-
-                    <p className="tone-hint">{activeToneInfo?.desc}</p>
-                    <p className="tone-prose">{result.rewrites[activeTone]}</p>
-
-                    <div className="tone-actions">
-                      <button
-                        type="button"
-                        className={
-                          speaking ? "outline-btn active" : "outline-btn"
-                        }
-                        onClick={() => speak(result.rewrites[activeTone])}
-                      >
-                        {speaking ? "읽기 중지" : "원어민 발음 듣기"}
-                      </button>
-                      <button
-                        type="button"
-                        className="outline-btn"
-                        onClick={() => handleCopy(result.rewrites[activeTone])}
-                      >
-                        {copied ? "복사됨" : "문장 복사"}
-                      </button>
-                      <button
-                        type="button"
-                        className="outline-btn"
-                        onClick={() =>
-                          handleApplyCorrections(
-                            result.rewrites[activeTone],
-                            `${activeToneInfo?.label} 버전`,
-                          )
-                        }
-                      >
-                        이 버전으로 일기 변경
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="tone-locked">
-                    Pro 3톤 모드에서 일상·비즈니스·고급 이디엄 버전을 비교할 수
-                    있어요.
-                  </div>
-                )}
-
-                {/* 문장별 교정 포인트 */}
-                <div className="edits-section">
-                  <div className="edits-header-row">
-                    <h2 className="edits-heading">
-                      문장별 교정 포인트{" "}
-                      <span>{result.corrections.length}</span>
-                      <em className="edit-summary-counts">
-                        문법{" "}
-                        {
-                          result.corrections.filter((c) => c.type === "grammar")
-                            .length
-                        }
-                        {" · "}
-                        표현{" "}
-                        {
-                          result.corrections.filter(
-                            (c) => c.type === "expression",
-                          ).length
-                        }
-                      </em>
-                    </h2>
-                  </div>
-
-                  {result.corrections.map((c, idx) => (
-                    <article key={idx} className="edit-row">
-                      <div className="edit-index">0{idx + 1}</div>
-                      <div className="edit-content">
-                        {c.type && (
-                          <span className={`edit-type-badge ${c.type}`}>
-                            {c.type === "grammar" ? "문법 교정" : "표현 다듬기"}
-                          </span>
-                        )}
-                        <p
-                          className={
-                            c.type === "expression"
-                              ? "edit-before expr"
-                              : "edit-before"
-                          }
-                        >
-                          {c.originalSentence}
-                        </p>
-                        <div className="edit-after-row">
-                          <p className="edit-after">{c.correctedSentence}</p>
-                          <button
-                            type="button"
-                            disabled={!content.includes(c.originalSentence)}
-                            className={
-                              content.includes(c.correctedSentence) &&
-                              !content.includes(c.originalSentence)
-                                ? "outline-btn mini applied"
-                                : "outline-btn mini"
-                            }
-                            onClick={() =>
-                              handleApplySingleSentence(
-                                c.originalSentence,
-                                c.correctedSentence,
-                              )
-                            }
-                          >
-                            {content.includes(c.correctedSentence) &&
-                            !content.includes(c.originalSentence)
-                              ? "적용됨 ✓"
-                              : "이 문장 적용"}
-                          </button>
-                        </div>
-                        <p className="edit-reason">{c.reason}</p>
-
-                        {c.similarExpressions?.length > 0 && (
-                          <div className="edit-extras">
-                            <span className="extra-label">이렇게도 말해요</span>
-                            <div className="pickup-pills">
-                              {c.similarExpressions.map((expr, i) => {
-                                const saved = vocab.some(
-                                  (v) =>
-                                    v.phrase.toLowerCase() ===
-                                    expr.toLowerCase(),
-                                );
-                                return (
-                                  <button
-                                    key={i}
-                                    type="button"
-                                    className={
-                                      saved
-                                        ? "pickup-pill saved"
-                                        : "pickup-pill"
-                                    }
-                                    onClick={() =>
-                                      handleToggleVocab({
-                                        phrase: expr,
-                                        meaning: "내 일기 추천 표현",
-                                        source: title || selectedDateKey,
-                                        sourceDateKey: selectedDateKey,
-                                        sourceHistoryId:
-                                          activeRecord?.id ??
-                                          activeRecord?.createdAt ??
-                                          null,
-                                      })
-                                    }
-                                  >
-                                    <span>{expr}</span>
-                                    <em>{saved ? "✓" : "+"}</em>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-
-                        {c.extraExamples?.length > 0 && (
-                          <div className="edit-extras">
-                            <span className="extra-label">추가 예문</span>
-                            <ul className="edit-examples">
-                              {c.extraExamples.map((ex, i) => (
-                                <li key={i}>{ex}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              </section>
-            )}
-          </div>
-        )}
-
-        {view === "community" && (
-          <CommunityFeed
-            myEntries={entries}
-            savedVocab={vocab}
-            onToggleVocab={handleToggleVocab}
-          />
-        )}
-
-        {view === "vocab" && (
-          <section className="journal-column">
-            <div className="page-head">
-              <h1 className="journal-title-static">내 단어장</h1>
-              <p className="page-sub">
-                내 일기와 모두의 일기에서 모아둔 원어민 표현 {vocab.length}개
+            <div className="lp-preview-item">
+              <span className="lp-mini-badge grammar">문법 교정</span>
+              <p className="lp-before-strike">
+                I ordered an iced americano even though the weather is very cold
+                outside.
+              </p>
+              <p className="lp-after-text">
+                I ordered an iced americano even though it was very cold
+                outside.
               </p>
             </div>
 
-            <div className="vocab-tabs">
-              <button
-                type="button"
-                className={
-                  vocabTab === "list" ? "vocab-tab-btn active" : "vocab-tab-btn"
-                }
-                onClick={() => setVocabTab("list")}
-              >
-                전체 목록
-              </button>
-              <button
-                type="button"
-                className={
-                  vocabTab === "review"
-                    ? "vocab-tab-btn active"
-                    : "vocab-tab-btn"
-                }
-                onClick={() => setVocabTab("review")}
-              >
-                오늘의 복습
-                {dueCount > 0 && (
-                  <span className="vocab-due-badge">{dueCount}</span>
-                )}
-              </button>
-            </div>
-
-            {vocabTab === "review" ? (
-              <VocabReview onCountChange={setDueCount} />
-            ) : vocab.length === 0 ? (
-              <div className="empty-open">
-                <p>아직 담아둔 표현이 없어요.</p>
-                <button
-                  type="button"
-                  className="forest-btn"
-                  onClick={() => setView("community")}
-                >
-                  모두의 일기에서 표현 찾기
-                </button>
-              </div>
-            ) : (
-              <div className="vocab-list-open">
-                {vocab.map((item) => (
-                  <article key={item.phrase} className="vocab-row">
-                    <button
-                      type="button"
-                      className="vocab-main-btn"
-                      onClick={() => openVocabModal(item)}
-                    >
-                      <strong className="vocab-phrase">{item.phrase}</strong>
-                      <span className="vocab-note">
-                        {item.meaning} · 출처: {item.source}
-                      </span>
-                    </button>
-
-                    <div className="vocab-row-actions">
-                      {item.sourceDateKey && entries[item.sourceDateKey] ? (
-                        <button
-                          type="button"
-                          className="outline-btn mini nowrap"
-                          onClick={() =>
-                            handleSelectDate(
-                              item.sourceDateKey,
-                              item.sourceHistoryId ?? null,
-                              item.phrase,
-                            )
-                          }
-                        >
-                          일기 보기 →
-                        </button>
-                      ) : item.sourceDateKey ? (
-                        <span className="deleted-source-label nowrap">
-                          삭제된 일기
-                        </span>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="text-btn danger nowrap"
-                        onClick={() => handleRemoveVocab(item.phrase)}
-                      >
-                        삭제
-                      </button>
-                    </div>
-                  </article>
+            <div className="lp-preview-tone-box">
+              <div className="lp-tone-tabs">
+                {Object.entries(PREVIEW_TONES).map(([key, item]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={
+                      tone === key ? "lp-tone-tab active" : "lp-tone-tab"
+                    }
+                    onClick={() => setTone(key)}
+                  >
+                    {item.label}
+                  </button>
                 ))}
               </div>
-            )}
-          </section>
-        )}
+              <p className="lp-tone-text">{PREVIEW_TONES[tone].text}</p>
+            </div>
+          </div>
+        </section>
 
-        {view === "report" && (
-          <WeeklyReport
-            onGoDiary={() => setView("diary")}
-            onGoReview={() => {
-              setVocabTab("review");
-              setView("vocab");
-            }}
-          />
-        )}
-      </main>
-      {deleteModalOpen && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setDeleteModalOpen(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-modal-title"
-        >
-          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-            <h3 id="delete-modal-title" className="modal-title">
-              이 일기를 삭제할까요?
-            </h3>
-            <p className="modal-desc">
-              <strong>{selectedDateKey}</strong>에 저장된 일기와 첨삭 히스토리가
-              모두 삭제되며 되돌릴 수 없습니다.
-              <br />
-              {(() => {
-                const count = vocab.filter(
-                  (v) => v.sourceDateKey === selectedDateKey,
-                ).length;
-                return count > 0 ? (
-                  <span className="modal-vocab-note">
-                    현재 이 일기에서 저장한 표현 <strong>{count}개</strong>가 내
-                    단어장에 있으며, 일기를 삭제해도 단어장의 표현은 삭제되지
-                    않습니다.
-                  </span>
-                ) : (
-                  <span className="modal-vocab-note">
-                    이 일기를 삭제해도 내 단어장에 저장된 표현은 삭제되지
-                    않습니다.
-                  </span>
-                );
-              })()}
+        {/* 4단계 학습 흐름 */}
+        <section id="flow" className="lp-section">
+          <div className="lp-section-head">
+            <span className="lp-section-kicker">LEARNING FLOW</span>
+            <h2 className="lp-h2">일기가 실력이 되는 4단계 루프</h2>
+          </div>
+          <div className="lp-flow-grid">
+            {FLOW_STEPS.map((s, idx) => {
+              const isHighlighted = (hoveredStep ?? activeStep) === idx;
+              return (
+                <article
+                  key={s.num}
+                  className={
+                    isHighlighted ? "lp-flow-card active" : "lp-flow-card"
+                  }
+                  onMouseEnter={() => {
+                    setHoveredStep(idx);
+                    setActiveStep(idx);
+                  }}
+                  onMouseLeave={() => setHoveredStep(null)}
+                >
+                  <span className="lp-flow-num">{s.num}</span>
+                  <h3>{s.title}</h3>
+                  <p>{s.desc}</p>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 주요 기능 그리드 */}
+        <section id="features" className="lp-section">
+          <div className="lp-section-head">
+            <span className="lp-section-kicker">FEATURES</span>
+            <h2 className="lp-h2">쓰는 즐거움을 해치지 않는 학습 도구</h2>
+          </div>
+          <div className="lp-feature-grid">
+            {FEATURES.map((f) => (
+              <article key={f.title} className="lp-feature-card">
+                <span className="lp-feature-badge">{f.badge}</span>
+                <h3>{f.title}</h3>
+                <p>{f.desc}</p>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        {/* 하단 CTA (오픈 에디토리얼 마무리 섹션) */}
+        <section className="lp-cta-section">
+          <div className="lp-cta-open">
+            <span className="lp-cta-kicker">START JOURNALING</span>
+            <h2>오늘의 첫 영어 문장을 남겨보세요</h2>
+            <p>
+              가입 없이 바로 체험해 보거나, Google 로그인으로 일기와 단어장을
+              영구 저장할 수 있어요.
             </p>
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="outline-btn"
-                onClick={() => setDeleteModalOpen(false)}
-              >
-                취소
-              </button>
-              <button
-                type="button"
-                className="danger-btn"
-                onClick={handleDeleteEntry}
-              >
-                삭제하기
-              </button>
-            </div>
+            <Link href="/journal" className="lp-cta-pill">
+              <span>내 일기장 열기</span>
+              <span className="lp-cta-arrow" aria-hidden="true">
+                →
+              </span>
+            </Link>
           </div>
-        </div>
-      )}
-      {selectedVocab && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setSelectedVocab(null)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div
-            className="modal-box vocab-modal"
-            onClick={(e) => e.stopPropagation()}
+        </section>
+      </main>
+
+      <footer className="lp-footer">
+        <span>© AIary v2.0 · AI 영어 일기 첨삭 저널</span>
+        <div className="lp-footer-links">
+          <Link href="/journal">내 일기장</Link>
+          <a
+            href="https://github.com/hj7321/AIary"
+            target="_blank"
+            rel="noreferrer"
           >
-            <span className="quote-label">내 단어장 표현</span>
-            <h3 className="vocab-modal-phrase">{selectedVocab.phrase}</h3>
-            <p className="vocab-modal-source">출처 · {selectedVocab.source}</p>
-
-            <div className="vocab-meaning-area">
-              {meaningVisible && selectedVocab.meaningKo ? (
-                <p className="vocab-ko-text">{selectedVocab.meaningKo}</p>
-              ) : (
-                <button
-                  type="button"
-                  className="outline-btn"
-                  disabled={meaningLoading}
-                  onClick={handleRevealMeaningKo}
-                >
-                  {meaningLoading ? "뜻 불러오는 중..." : "한국어 뜻 보기"}
-                </button>
-              )}
-            </div>
-
-            <div className="modal-actions">
-              {selectedVocab.sourceDateKey &&
-              entries[selectedVocab.sourceDateKey] ? (
-                <button
-                  type="button"
-                  className="forest-btn"
-                  onClick={() => {
-                    const target = selectedVocab.sourceDateKey;
-                    const targetHistoryId =
-                      selectedVocab.sourceHistoryId ?? null;
-                    const targetPhrase = selectedVocab.phrase || "";
-                    setSelectedVocab(null);
-                    handleSelectDate(target, targetHistoryId, targetPhrase);
-                  }}
-                >
-                  출처 일기로 이동 →
-                </button>
-              ) : !selectedVocab.sourceDateKey ? (
-                <button
-                  type="button"
-                  className="forest-btn"
-                  onClick={() => {
-                    setSelectedVocab(null);
-                    setView("community");
-                  }}
-                >
-                  모두의 일기 보기 →
-                </button>
-              ) : (
-                <span className="deleted-source-label">삭제된 일기입니다</span>
-              )}
-              <button
-                type="button"
-                className="outline-btn"
-                onClick={() => setSelectedVocab(null)}
-              >
-                닫기
-              </button>
-            </div>
-          </div>
+            GitHub
+          </a>
         </div>
-      )}
+      </footer>
     </div>
   );
 }
