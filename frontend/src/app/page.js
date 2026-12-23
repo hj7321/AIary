@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useEffectEvent, useState } from "react";
+import Image from "next/image";
 import { loadAccount } from "@/lib/account.mjs";
 import DiaryCalendar, { toDateKey } from "@/components/DiaryCalendar";
 import CommunityFeed from "@/components/CommunityFeed";
@@ -534,21 +535,14 @@ export default function Home() {
       <aside className="forest-rail">
         <div className="rail-top-row">
           <div className="rail-brand">
-            <span className="rail-leaf" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-                <path
-                  d="M19 4C11 4 5 8.5 5 17C5 18.2 5.2 19.3 5.5 20.3C9.6 19.8 18 17.4 19 4Z"
-                  fill="currentColor"
-                />
-                <path
-                  d="M5 20L14 11"
-                  stroke="#152820"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </span>
-            <span className="rail-name">AIary</span>
+            <Image
+              src="/aiary.svg"
+              alt=""
+              width={29}
+              height={29}
+              loading="eager"
+            />
+            <span>AIary</span>
           </div>
 
           <button
