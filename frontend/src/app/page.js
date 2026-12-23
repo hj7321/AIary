@@ -1,18 +1,51 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
+import Image from "next/image";
+import { loadAccount } from "@/lib/account.mjs";
 import DiaryCalendar, { toDateKey } from "@/components/DiaryCalendar";
 import CommunityFeed from "@/components/CommunityFeed";
 import VocabReview from "@/components/VocabReview";
 import AuthButton from "@/components/AuthButton";
 import WeeklyReport from "@/components/WeeklyReport";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 const STORAGE_KEY = "aiary_entries_v1";
 const VOCAB_KEY = "aiary_vocab_v1";
+const MIGRATION_KEY = "aiary_pending_migration";
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 const TOKEN_KEY = "aiary_token";
 const USER_KEY = "aiary_user";
+
+function readCache(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function cacheKey(key, user) {
+  return `${key}:${user?.id || "guest"}`;
+}
+
+function readAccountCache(user, initial) {
+  // 처음 실행한 계정에만 기존 캐시를 연결하고, 이관에 실패하면 다시 시도한다.
+  if (initial) {
+    for (const key of [STORAGE_KEY, VOCAB_KEY]) {
+      const legacy = localStorage.getItem(key);
+      const scoped = cacheKey(key, user);
+      if (legacy !== null && localStorage.getItem(scoped) === null) {
+        localStorage.setItem(cacheKey(MIGRATION_KEY, user), "1");
+        localStorage.setItem(scoped, legacy);
+        localStorage.removeItem(key);
+      }
+    }
+  }
+  return {
+    entries: readCache(cacheKey(STORAGE_KEY, user), {}),
+    vocab: readCache(cacheKey(VOCAB_KEY, user), []),
+  };
+}
 
 function getAuthHeaders(extra = {}) {
   if (typeof window === "undefined") return extra;
@@ -112,136 +145,112 @@ export default function Home() {
   const [vocabTab, setVocabTab] = useState("list"); // "list" | "review"
   const [dueCount, setDueCount] = useState(null);
   const [user, setUser] = useState(null);
+  const [syncAttempt, setSyncAttempt] = useState(0);
+  const [syncFailed, setSyncFailed] = useState(false);
 
   const activeRecord = history[activeHistoryIdx] || null;
   const result = activeRecord?.result || null;
 
-  useEffect(() => {
-    const todayKey = toDateKey(new Date());
-    setSelectedDateKey(todayKey);
-    try {
-      const savedUser = JSON.parse(localStorage.getItem(USER_KEY) || "null");
-      if (savedUser) setUser(savedUser);
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
-      setEntries(saved);
-      if (saved[todayKey]) {
-        const h = normalizeHistory(saved[todayKey]);
-        setTitle(saved[todayKey].title || "");
-        setContent(saved[todayKey].content || "");
-        setIsPublic(saved[todayKey].isPublic ?? true);
-        setHistory(h);
-        setActiveHistoryIdx(0);
-      }
-      const savedVocab = JSON.parse(localStorage.getItem(VOCAB_KEY) || "[]");
-      setVocab(savedVocab);
-      // 기존 localStorage → MongoDB 1회 자동 이관 후 최신 DB 데이터 불러오기
-      (async () => {
-        try {
-          if (Object.keys(saved || {}).length > 0 || savedVocab.length > 0) {
-            await fetch(`${API_BASE}/api/sync/migrate`, {
-              method: "POST",
-              headers: getAuthHeaders({ "Content-Type": "application/json" }),
-              body: JSON.stringify({ entries: saved || {}, vocab: savedVocab }),
-            });
-          }
-
-          const [dRes, vRes] = await Promise.all([
-            fetch(`${API_BASE}/api/diaries`, { headers: getAuthHeaders() }),
-            fetch(`${API_BASE}/api/vocab`, { headers: getAuthHeaders() }),
-          ]);
-
-          if (dRes.ok) {
-            const { entries: dbEntries } = await dRes.json();
-            if (dbEntries && Object.keys(dbEntries).length > 0) {
-              setEntries(dbEntries);
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(dbEntries));
-              const todayEntry = dbEntries[todayKey];
-              if (todayEntry) {
-                setTitle(todayEntry.title || "");
-                setContent(todayEntry.content || "");
-                setIsPublic(todayEntry.isPublic ?? true);
-                setHistory(normalizeHistory(todayEntry));
-                setActiveHistoryIdx(0);
-              }
-            }
-          }
-
-          if (vRes.ok) {
-            const { items: dbVocab } = await vRes.json();
-            if (Array.isArray(dbVocab)) {
-              setVocab(dbVocab);
-              localStorage.setItem(VOCAB_KEY, JSON.stringify(dbVocab));
-            }
-          }
-        } catch (err) {
-          console.error("MongoDB sync error:", err);
-        }
-      })();
-    } catch {
-      setEntries({});
-      setVocab([]);
+  const applyAccount = useEffectEvent((data) => {
+    const dateKey = selectedDateKey || toDateKey(new Date());
+    const previous = entries[dateKey];
+    // 동기화를 기다리는 동안 날짜를 바꾸거나 작성한 초안을 보호한다.
+    if (
+      title === (previous?.title || "") &&
+      content === (previous?.content || "") &&
+      isPublic === (previous?.isPublic ?? true)
+    ) {
+      const entry = data.entries[dateKey];
+      setTitle(entry?.title || "");
+      setContent(entry?.content || "");
+      setIsPublic(entry?.isPublic ?? true);
+      setHistory(normalizeHistory(entry));
+      setActiveHistoryIdx(0);
     }
-  }, []);
+    setSelectedDateKey(dateKey);
+    setEntries(data.entries);
+    setVocab(data.vocab);
+    setDueCount(null);
+  });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    async function sync() {
+      if (signal.aborted) return;
+      try {
+        const savedUser = readCache(USER_KEY, null);
+        const cache = readAccountCache(savedUser, syncAttempt === 0);
+        const migrationKey = cacheKey(MIGRATION_KEY, savedUser);
+        setUser(savedUser);
+        applyAccount(cache);
+
+        const data = await loadAccount(API_BASE, {
+          userId: savedUser?.id,
+          headers: getAuthHeaders(),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+          migration: localStorage.getItem(migrationKey) ? cache : null,
+        });
+        if (signal.aborted) return;
+
+        applyAccount(data);
+        localStorage.setItem(
+          cacheKey(STORAGE_KEY, savedUser),
+          JSON.stringify(data.entries),
+        );
+        localStorage.setItem(
+          cacheKey(VOCAB_KEY, savedUser),
+          JSON.stringify(data.vocab),
+        );
+        localStorage.removeItem(migrationKey);
+      } catch {
+        if (!signal.aborted) setSyncFailed(true);
+      }
+    }
+
+    // 개발 모드에서 바로 정리되는 첫 effect는 이관 요청을 보내지 않는다.
+    queueMicrotask(sync);
+    return () => controller.abort();
+  }, [syncAttempt]);
+
+  const retrySync = () => {
+    setSyncFailed(false);
+    setSyncAttempt((attempt) => attempt + 1);
+  };
 
   const persistEntries = (next) => {
     setEntries(next);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    localStorage.setItem(cacheKey(STORAGE_KEY, user), JSON.stringify(next));
   };
 
-  // 깜빡임 없이 로그인/로그아웃 계정 데이터만 부드럽게 다시 불러오기
-  const fetchAccountData = async (dateKey) => {
-    const targetKey = dateKey || selectedDateKey || toDateKey(new Date());
-    try {
-      const [dRes, vRes] = await Promise.all([
-        fetch(`${API_BASE}/api/diaries`, { headers: getAuthHeaders() }),
-        fetch(`${API_BASE}/api/vocab`, { headers: getAuthHeaders() }),
-      ]);
-
-      if (dRes.ok) {
-        const { entries: dbEntries } = await dRes.json();
-        const nextEntries = dbEntries || {};
-        setEntries(nextEntries);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(nextEntries));
-        const targetEntry = nextEntries[targetKey];
-        setTitle(targetEntry?.title || "");
-        setContent(targetEntry?.content || "");
-        setIsPublic(targetEntry?.isPublic ?? true);
-        setHistory(normalizeHistory(targetEntry));
-        setActiveHistoryIdx(0);
-      }
-
-      if (vRes.ok) {
-        const { items: dbVocab } = await vRes.json();
-        const nextVocab = Array.isArray(dbVocab) ? dbVocab : [];
-        setVocab(nextVocab);
-        localStorage.setItem(VOCAB_KEY, JSON.stringify(nextVocab));
-      }
-      setDueCount(null);
-    } catch (err) {
-      console.error("Account data refresh error:", err);
-    }
+  const changeAccount = (nextUser) => {
+    setUser(nextUser);
+    setEntries({});
+    setVocab([]);
+    setTitle("");
+    setContent("");
+    setIsPublic(true);
+    setHistory([]);
+    setSelectedVocab(null);
+    setDueCount(null);
+    setError("");
+    setAppliedNotice("");
+    setUndoStack([]);
+    setShowCommentKo(false);
+    retrySync();
   };
 
-  const handleLoginSuccess = async (token, userData) => {
+  const handleLoginSuccess = (token, userData) => {
     localStorage.setItem(TOKEN_KEY, token);
     localStorage.setItem(USER_KEY, JSON.stringify(userData));
-    setUser(userData);
-    setError("");
-    setAppliedNotice("");
-    setUndoStack([]);
-    setShowCommentKo(false);
-    await fetchAccountData(selectedDateKey);
+    changeAccount(userData);
   };
 
-  const handleLogout = async () => {
+  const handleLogout = () => {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
-    setUser(null);
-    setError("");
-    setAppliedNotice("");
-    setUndoStack([]);
-    setShowCommentKo(false);
-    await fetchAccountData(selectedDateKey);
+    changeAccount(null);
   };
 
   // 저장/해제 토글
@@ -255,7 +264,7 @@ export default function Home() {
         )
       : [{ ...item, savedAt: new Date().toISOString() }, ...vocab];
     setVocab(next);
-    localStorage.setItem(VOCAB_KEY, JSON.stringify(next));
+    localStorage.setItem(cacheKey(VOCAB_KEY, user), JSON.stringify(next));
     fetch(`${API_BASE}/api/vocab`, {
       method: exists ? "DELETE" : "POST",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
@@ -266,7 +275,7 @@ export default function Home() {
   const handleRemoveVocab = (phrase) => {
     const next = vocab.filter((v) => v.phrase !== phrase);
     setVocab(next);
-    localStorage.setItem(VOCAB_KEY, JSON.stringify(next));
+    localStorage.setItem(cacheKey(VOCAB_KEY, user), JSON.stringify(next));
     fetch(`${API_BASE}/api/vocab`, {
       method: "DELETE",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
@@ -294,7 +303,7 @@ export default function Home() {
 
     setMeaningLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/vocab/translate`, {
+      const res = await fetch(`${API_BASE}/api/vocab/translate`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ phrase: selectedVocab.phrase }),
@@ -313,7 +322,7 @@ export default function Home() {
         v.phrase === selectedVocab.phrase ? updated : v,
       );
       setVocab(next);
-      localStorage.setItem(VOCAB_KEY, JSON.stringify(next));
+      localStorage.setItem(cacheKey(VOCAB_KEY, user), JSON.stringify(next));
       fetch(`${API_BASE}/api/vocab/meaning`, {
         method: "PATCH",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
@@ -453,7 +462,7 @@ export default function Home() {
     setError("");
 
     try {
-      const res = await fetch(`${API_URL}/api/diary/analyze`, {
+      const res = await fetch(`${API_BASE}/api/diary/analyze`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
@@ -526,21 +535,14 @@ export default function Home() {
       <aside className="forest-rail">
         <div className="rail-top-row">
           <div className="rail-brand">
-            <span className="rail-leaf" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-                <path
-                  d="M19 4C11 4 5 8.5 5 17C5 18.2 5.2 19.3 5.5 20.3C9.6 19.8 18 17.4 19 4Z"
-                  fill="currentColor"
-                />
-                <path
-                  d="M5 20L14 11"
-                  stroke="#152820"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </span>
-            <span className="rail-name">AIary</span>
+            <Image
+              src="/aiary.svg"
+              alt=""
+              width={29}
+              height={29}
+              loading="eager"
+            />
+            <span>AIary</span>
           </div>
 
           <button
@@ -609,6 +611,15 @@ export default function Home() {
             <span>주간 리포트</span>
           </button>
         </nav>
+
+        {syncFailed && (
+          <div className="rail-sync" role="status">
+            <span>일기와 단어장을 동기화하지 못했어요.</span>
+            <button type="button" onClick={retrySync}>
+              다시 시도
+            </button>
+          </div>
+        )}
 
         <div
           className={calOpen ? "rail-calendar-slot open" : "rail-calendar-slot"}

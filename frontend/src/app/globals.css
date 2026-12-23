@@ -84,32 +84,53 @@ body {
 .rail-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   padding: 0 6px;
+  font-size: 23px;
+  font-weight: 750;
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+  color: #0b6144;
 }
 
-.rail-leaf {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: var(--leaf);
-  color: var(--rail-bg);
-  display: grid;
-  place-items: center;
-}
-
-.rail-name {
-  font-family: "Newsreader", Georgia, serif;
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  color: #ffffff;
+@media screen and (forced-colors: none) {
+  @supports (background-clip: text) {
+    .rail-brand span {
+      background: linear-gradient(110deg, #094735 5%, #087a50 55%, #129957);
+      background-clip: text;
+      color: transparent;
+    }
+  }
 }
 
 .rail-nav {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.rail-sync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--rail-surface);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.rail-sync button {
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: #216746;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 
 .rail-link {
@@ -1023,11 +1044,6 @@ body {
 }
 
 /* 파스텔 사이드바 글씨색 보정 */
-.rail-leaf {
-  color: #ffffff;
-}
-
-.rail-name,
 .forest-rail .cal-title,
 .forest-rail .stat-value {
   color: #203b2f;
