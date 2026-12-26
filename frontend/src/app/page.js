@@ -1,283 +1,387 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useId, useRef, useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import "./landing.css";
 
-const PREVIEW_TONES = {
-  casual: {
-    label: "일상 구어체",
-    text: "I grabbed an iced americano even though it was freezing outside, and somehow that tiny win turned my whole day around.",
+const STEPS = [
+  {
+    title: "영어 일기 쓰기",
+    description: <>오늘 기억에 남는 순간을<br />짧은 영어 문장으로 적어 보세요.</>,
   },
-  professional: {
-    label: "비즈니스",
-    text: "Despite the cold weather, I took a brief break at a quiet café and resolved a persistent issue that had delayed my project for three days.",
+  {
+    title: "AI 첨삭 받기",
+    description: <>더 자연스럽게 바꿀 수 있는 표현과<br />틀린 문법을 따로 확인해요.</>,
   },
-  native: {
-    label: "고급 이디엄",
-    text: "Braving the biting cold, I ducked into a quiet café and finally cracked a stubborn bug that had been driving me up the wall for days.",
+  {
+    title: "내 표현으로 만들기",
+    description: "마음에 드는 표현을 단어장에 담고, 복습할 때 카드로 다시 만나요.",
   },
-};
+  {
+    title: "한 주 돌아보기",
+    description: <>주간 리포트에서 일주일간 쓴<br />단어 수와 자주 틀린 문법을 살펴봐요.</>,
+  },
+];
 
-const FLOW_STEPS = [
+const TONES = [
   {
-    num: "01",
-    title: "영어 일기 작성",
-    desc: "부담 없이 오늘 있었던 일을 영어로 적어보세요. 달력에 하루의 기록과 연속 작성 일이 쌓입니다.",
+    label: "일상 구어체",
+    expression: "ran into",
+    sentence: "I ran into an old friend at a café yesterday.",
+    note: "‘run into’는 계획 없이 누군가를 우연히 만났을 때 쓰는 표현이에요.",
   },
   {
-    num: "02",
-    title: "문법 · 표현 구분 첨삭",
-    desc: "틀린 문법은 붉은 배지로, 더 자연스러운 표현 다듬기는 노란 배지로 분리해 3톤 리라이팅과 함께 보여줍니다.",
+    label: "비즈니스",
+    expression: "unexpectedly met",
+    sentence: "I unexpectedly met an old friend at a café yesterday.",
+    note: "‘unexpectedly met’은 뜻밖의 만남을 차분하고 격식 있게 전할 때 쓸 수 있어요.",
   },
   {
-    num: "03",
-    title: "ts-fsrs 간격 반복 복습",
-    desc: "마음에 드는 표현을 단어장에 담으면 망각곡선 알고리즘이 최적의 복습 타이밍에 카드로 다시 꺼내줍니다.",
-  },
-  {
-    num: "04",
-    title: "주간 영어 DNA 리포트",
-    desc: "최근 7일의 문법 vs 표현 비율과 핵심 오답노트를 한눈에 집계해 내 약점을 바로 점검합니다.",
+    label: "고급 이디엄",
+    expression: "crossed paths with",
+    sentence: "I crossed paths with an old friend at a café yesterday.",
+    note: "‘cross paths with’는 각자 길을 가다 우연히 마주친 장면을 생생하게 전해요.",
   },
 ];
 
 const FEATURES = [
   {
-    badge: "첨삭",
-    title: "문법 교정과 표현 다듬기 분리",
-    desc: "실제로 틀린 문법과 원어민다운 뉘앙스 개선을 구분해 꼭 고쳐야 할 포인트만 빠르게 익힙니다.",
+    category: "첨삭",
+    title: "문법 교정과 표현 다듬기",
+    description: "꼭 고쳐야 하는 문법에는 빨간 표시가, 더 자연스러운 표현에는 노란 표시가 붙어요. 문장마다 바꾼 이유도 확인해 보세요.",
   },
   {
-    badge: "리라이팅",
-    title: "3톤 변환 · 적용 · 되돌리기",
-    desc: "일상 구어체·비즈니스·고급 이디엄 버전을 비교하고, 한 문장씩 또는 전체로 적용한 뒤 언제든 되돌립니다.",
+    category: "리라이팅",
+    title: "세 가지 말투로 다시 쓰기",
+    description: "Pro에서 일상 구어체, 비즈니스, 고급 이디엄을 비교해 보세요. 한 문장만 바꾸거나 일기 전체에 적용하고 되돌릴 수 있어요.",
   },
   {
-    badge: "복습",
-    title: "ts-fsrs 기반 플래시카드",
-    desc: "다시·어려움·알맞음·쉬움 4단계 평가만으로 다음 복습 간격이 자동 계산되며 한국어 뜻은 DB에 캐시됩니다.",
+    category: "복습",
+    title: "기억에 맞춰 돌아오는 낱말 카드",
+    description: "저장한 표현의 뜻을 떠올려 보고 난이도를 네 단계로 평가해요. 헷갈린 표현은 더 자주, 익숙한 표현은 더 긴 간격으로 만나요.",
   },
   {
-    badge: "분석",
+    category: "분석",
     title: "주간 영어 DNA 리포트",
-    desc: "추가 AI 호출 비용 없이 최근 7일의 작성량·교정 비율·핵심 문법 오답노트를 즉시 집계합니다.",
+    description: "지난 7일간 쓴 단어 수와 문법·표현별 첨삭 비율을 살펴보세요. 오답노트에서 자주 틀린 문장도 다시 읽을 수 있어요.",
   },
   {
-    badge: "커뮤니티",
-    title: "모두의 일기 표현 줍기",
-    desc: "공개로 설정된 일기 피드를 둘러보며 다른 학습자의 자연스러운 표현을 내 단어장으로 담아옵니다.",
+    category: "커뮤니티",
+    title: "모두의 일기에서 표현 찾기",
+    description: "다른 사람들은 비슷한 하루를 영어로 어떻게 썼을까요? 공개 일기를 읽다가 마음에 드는 표현을 내 단어장에 담아 보세요.",
   },
   {
-    badge: "계정",
-    title: "Google 로그인 & 영구 저장",
-    desc: "Google ID 토큰 검증과 JWT 인증으로 계정별 일기·단어장·복습 기록을 MongoDB에 안전하게 분리 저장합니다.",
+    category: "계정",
+    title: "Google 계정으로 이어 쓰기",
+    description: "같은 Google 계정으로 로그인하면 기기를 바꿔도 내 일기와 단어장, 복습 기록을 이어서 볼 수 있어요.",
   },
 ];
 
-export default function LandingPage() {
-  const [tone, setTone] = useState("casual");
-  const [activeStep, setActiveStep] = useState(0);
-  const [hoveredStep, setHoveredStep] = useState(null);
+const QUESTIONS = [
+  {
+    title: "회원가입 없이도 일기를 쓸 수 있나요?",
+    answer: (
+      <>
+        네. 일기장을 열고 바로 영어로 하루를 적어 보세요.<br />
+        다른 기기에서도 일기와 단어장을 이어서 보려면 Google 계정으로 로그인해 주세요.
+      </>
+    ),
+  },
+  {
+    title: "다른 사람에게 내 일기가 보이나요?",
+    answer: (
+      <>
+        새 일기에는 ‘모두의 일기에 공개’가 기본으로 선택돼 있어요.<br />
+        혼자 보고 싶은 일기라면 첨삭받기 전에 이 항목을 꺼 주세요.<br />
+        공개된 일기는 ‘모두의 일기’에서 다른 사람도 읽을 수 있어요.
+      </>
+    ),
+  },
+  {
+    title: "Free와 Pro 첨삭은 어떻게 다른가요?",
+    answer: (
+      <>
+        Free에서는 문법 교정과 표현 다듬기를 구분해 볼 수 있어요.<br />
+        Pro에서는 여기에 일상 구어체, 비즈니스, 고급 이디엄 세 가지 버전이 더해져요.<br />
+        마음에 드는 문장만 골라 적용하거나 일기 전체를 바꿀 수 있고, 적용한 내용은 되돌릴 수도 있어요.
+      </>
+    ),
+  },
+  {
+    title: "단어장에 담은 표현은 어떻게 복습하나요?",
+    answer: (
+      <>
+        내 일기나 ‘모두의 일기’에서 표현을 담고, 내 단어장의 ‘오늘의 복습’을 열어 보세요.<br />
+        뜻을 떠올려 본 뒤 얼마나 쉬웠는지 고르면 다음 복습 날짜가 정해져요.
+      </>
+    ),
+  },
+];
 
-  useEffect(() => {
-    if (hoveredStep !== null) return;
-    const timer = setInterval(() => {
-      setActiveStep((prev) => (prev + 1) % FLOW_STEPS.length);
-    }, 2200);
-    return () => clearInterval(timer);
-  }, [hoveredStep]);
+function Arrow() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 12h16m-7-7 7 7-7 7" />
+    </svg>
+  );
+}
+
+function Sparkles() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M10 3c1.3 6.2 2.8 7.7 9 9-6.2 1.3-7.7 2.8-9 9-1.3-6.2-2.8-7.7-9-9 6.2-1.3 7.7-2.8 9-9Z"/>
+      <path d="M19 0c.5 3 1.5 4 4.5 4.5C20.5 5 19.5 6 19 9c-.5-3-1.5-4-4.5-4.5C17.5 4 18.5 3 19 0ZM19.5 15c.5 2.7 1.3 3.5 4 4-2.7.5-3.5 1.3-4 4-.5-2.7-1.3-3.5-4-4 2.7-.5 3.5-1.3 4-4Z"/>
+    </svg>
+  );
+}
+
+function Brand() {
+  return (
+    <a href="#top" className="lp-brand" aria-label="AIary 홈">
+      <span className="lp-logo-mark">
+        <Image src="/aiary.svg" width={28} height={28} alt="" className="lp-logo-svg" />
+      </span>
+      <span className="lp-brand-name">AIary</span>
+    </a>
+  );
+}
+
+function Header() {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const toggle = useRef(null);
 
   return (
-    <div className="lp-root">
-      {/* 상단 내비게이션 */}
-      <header className="lp-header">
-        <div className="lp-header-inner">
-          <Link href="/" className="lp-brand">
-            <span className="lp-logo-mark">
-              <img
-                src="/aiary.svg"
-                alt=""
-                width={28}
-                height={28}
-                className="lp-logo-svg"
-              />
+    <header
+      className="lp-header"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setMenuOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && menuOpen) {
+          setMenuOpen(false);
+          toggle.current.focus();
+        }
+      }}
+    >
+      <div className="lp-wrap lp-header-inner" onClick={(event) => {
+        if (event.target.closest("a")) setMenuOpen(false);
+      }}>
+        <Brand />
+        <Link href="/journal" className="lp-button lp-open lp-shine">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="m4 15 12-12a2.8 2.8 0 0 1 4 4L8 19l-5 1zM14 5l4 4M13 20h8" />
+          </svg>
+          일기장 열기
+        </Link>
+        <button
+          className="lp-menu-toggle"
+          type="button"
+          ref={toggle}
+          aria-controls="landing-nav"
+          aria-expanded={menuOpen}
+          aria-label={menuOpen ? "메뉴 닫기" : "메뉴 열기"}
+          onClick={() => setMenuOpen(!menuOpen)}
+        >
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <path d={menuOpen ? "M5 5l14 14M19 5 5 19" : "M3 5h18M3 12h18M3 19h18"} />
+          </svg>
+        </button>
+        <nav id="landing-nav" aria-label="페이지 메뉴" data-open={menuOpen}>
+          <a href="#flow">학습 방법</a>
+          <a href="#preview">첨삭 미리보기</a>
+          <a href="#features">주요 기능</a>
+          <a href="#faq">자주 묻는 질문</a>
+        </nav>
+      </div>
+    </header>
+  );
+}
+
+function Hero() {
+  return (
+    <section className="lp-hero" aria-labelledby="landing-heading">
+      <div className="lp-wrap lp-hero-inner">
+        <div className="lp-intro">
+          <span className="lp-eyebrow"><Sparkles /> AI 영어 일기장</span>
+          <h1 id="landing-heading">
+            오늘의 일기가<br />
+            <span>내일의 영어로
+              <svg viewBox="0 0 410 24" preserveAspectRatio="none" aria-hidden="true">
+                <path fill="currentColor" d="M5 14Q102 1 219 4T404 14Q410 17 404 18Q272 10 161 14T7 23L0 21 4 19 1 17Z"/>
+                <path d="M14 13Q212-8 393 12M40 22Q180 9 367 18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/>
+              </svg>
             </span>
-            <span className="lp-brand-name">AIary</span>
-          </Link>
-
-          <nav className="lp-nav">
-            <a href="#flow">학습 흐름</a>
-            <a href="#features">주요 기능</a>
-            <a
-              href="https://github.com/hj7321/AIary"
-              target="_blank"
-              rel="noreferrer"
-            >
-              GitHub
+          </h1>
+          <p>
+            영어로 하루를 기록하면 AI가 문법과 표현을 다듬어 줘요.{" "}<br />
+            새로 배운 표현은 복습하며 내 것으로 만들어 보세요.
+          </p>
+          <div className="lp-actions">
+            <Link href="/journal" className="lp-button lp-shine">무료로 시작하기 <Arrow /></Link>
+            <a href="#preview" className="lp-button lp-secondary">
+              첨삭 미리보기
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none"
+                stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m5 8 5 5 5-5" />
+              </svg>
             </a>
-          </nav>
-
-          <Link
-            href="/journal"
-            className="lp-btn lp-btn-primary lp-btn-sm lp-btn-shine"
-          >
-            일기 쓰러 가기 →
-          </Link>
+          </div>
         </div>
-      </header>
+        <Image
+          className="lp-bunny"
+          src="/diary-bunny.webp"
+          width={1448}
+          height={1086}
+          alt="초록색 스웨터를 입고 연필로 일기를 쓰는 토끼"
+          decoding="sync"
+          unoptimized
+          preload
+        />
+      </div>
+      <svg className="lp-wave" viewBox="0 0 1440 62" preserveAspectRatio="none" aria-hidden="true">
+        <path fill="currentColor" d="M0 29Q177-10 425 20T891 24Q1194-12 1440 28V62H0Z"/>
+      </svg>
+    </section>
+  );
+}
 
+function LearningFlow() {
+  return (
+    <section id="flow" className="lp-flow" aria-labelledby="flow-title">
+      <div className="lp-wrap">
+        <h2 id="flow-title">영어 일기, 이렇게 시작해요</h2>
+        <ol>
+          {STEPS.map((step, index) => (
+            <li key={step.title}>
+              <div className="lp-step-icon" aria-hidden="true" />
+              {index < STEPS.length - 1 && (
+                <svg className="lp-step-arrow" viewBox="0 0 100 36" fill="none" stroke="currentColor"
+                  strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4 26Q44 0 93 22" strokeDasharray="4 7" />
+                  <path d="m85 11 10 12-15 3" />
+                </svg>
+              )}
+              <h3>{step.title}</h3>
+              <p>{step.description}</p>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
+  );
+}
+
+function CorrectionPreview() {
+  const [selected, setSelected] = useState(TONES[0]);
+  const [before, after] = selected.sentence.split(selected.expression);
+
+  return (
+    <section id="preview" className="lp-wrap lp-preview" aria-labelledby="preview-title">
+      <div className="lp-section-copy">
+        <span className="lp-label">첨삭 미리보기</span>
+        <h2 id="preview-title">같은 하루를{" "}<br />세 가지 말투로</h2>
+        <p>
+          어제 카페에서 옛 친구를 우연히 만났다면,<br />
+          영어로 어떻게 쓸까요?<br />
+          Pro 첨삭이 제안하는 세 가지 표현을 비교해 보세요.
+        </p>
+      </div>
+      <div className="lp-paper">
+        <h3>내가 쓴 문장</h3>
+        <p className="lp-sentence" lang="en">
+          I <del>meet</del> <ins>met</ins> an old friend at a café yesterday.
+        </p>
+        <p className="lp-hint">어제 있었던 일이니 meet의 과거형인 met을 써요.</p>
+        <div className="lp-tones" role="group" aria-label="표현을 다듬을 말투 선택">
+          {TONES.map((tone) => (
+            <button key={tone.label} type="button" aria-pressed={tone === selected}
+              onClick={() => setSelected(tone)}>
+              {tone.label}
+            </button>
+          ))}
+        </div>
+        <div aria-live="polite" aria-atomic="true">
+          <p className="lp-sentence" lang="en">{before}<mark>{selected.expression}</mark>{after}</p>
+          <p className="lp-hint">{selected.note}</p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Features() {
+  return (
+    <section id="features" className="lp-features" aria-labelledby="features-title">
+      <div className="lp-wrap">
+        <span className="lp-label">주요 기능</span>
+        <h2 id="features-title">글쓰기부터 복습까지 한곳에서</h2>
+        <div className="lp-feature-grid">
+          {FEATURES.map(({ category, title, description }) => (
+            <article key={category}>
+              <span className="lp-feature-label">{category}</span>
+              <h3>{title}</h3>
+              <p>{description}</p>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Question({ title, answer }) {
+  const [open, setOpen] = useState(false);
+  const answerId = useId();
+
+  return (
+    <div className="lp-question">
+      <h3>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={answerId}
+          onClick={() => setOpen(!open)}
+        >
+          {title}
+        </button>
+      </h3>
+      <div className="lp-answer" id={answerId} aria-hidden={!open}>
+        <div><p>{answer}</p></div>
+      </div>
+    </div>
+  );
+}
+
+export default function LandingPage() {
+  return (
+    <div className="lp-root" id="top">
+      <Header />
       <main>
-        {/* 히어로 섹션 */}
-        <section className="lp-hero">
-          <div className="lp-hero-copy">
-            <span className="lp-eyebrow">AI 영어 일기 첨삭 저널 · v2.0</span>
-            <h1 className="lp-h1">
-              오늘 쓴 영어 일기,
-              <br />
-              다듬고 기억해 내 표현으로
-            </h1>
-            <p className="lp-lead">
-              AIary는 문법 교정과 자연스러운 표현 다듬기를 구분해 첨삭하고,
-              마음에 드는 표현을 <strong>ts-fsrs 간격 반복 복습</strong>과{" "}
-              <strong>주간 영어 DNA 리포트</strong>까지 이어주는 에디토리얼 학습
-              저널입니다.
-            </p>
-            <div className="lp-hero-actions">
-              <Link
-                href="/journal"
-                className="lp-btn lp-btn-primary lp-btn-shine"
-              >
-                무료로 시작하기
-              </Link>
-              <a href="#features" className="lp-btn lp-btn-outline">
-                주요 기능 보기
-              </a>
-            </div>
-          </div>
-
-          {/* 인터랙티브 저널 미리보기 카드 */}
-          <div
-            className="lp-preview-card"
-            aria-label="AIary 첨삭 화면 미리보기"
-          >
-            <div className="lp-preview-top">
-              <span className="lp-preview-date">
-                Saturday, December 19, 2026
-              </span>
-              <span className="lp-preview-chip">문법 1 · 표현 1</span>
-            </div>
-
-            <div className="lp-preview-item">
-              <span className="lp-mini-badge grammar">문법 교정</span>
-              <p className="lp-before-strike">
-                I ordered an iced americano even though the weather is very cold
-                outside.
-              </p>
-              <p className="lp-after-text">
-                I ordered an iced americano even though it was very cold
-                outside.
-              </p>
-            </div>
-
-            <div className="lp-preview-tone-box">
-              <div className="lp-tone-tabs">
-                {Object.entries(PREVIEW_TONES).map(([key, item]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    className={
-                      tone === key ? "lp-tone-tab active" : "lp-tone-tab"
-                    }
-                    onClick={() => setTone(key)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-              <p className="lp-tone-text">{PREVIEW_TONES[tone].text}</p>
-            </div>
-          </div>
-        </section>
-
-        {/* 4단계 학습 흐름 */}
-        <section id="flow" className="lp-section">
-          <div className="lp-section-head">
-            <span className="lp-section-kicker">LEARNING FLOW</span>
-            <h2 className="lp-h2">일기가 실력이 되는 4단계 루프</h2>
-          </div>
-          <div className="lp-flow-grid">
-            {FLOW_STEPS.map((s, idx) => {
-              const isHighlighted = (hoveredStep ?? activeStep) === idx;
-              return (
-                <article
-                  key={s.num}
-                  className={
-                    isHighlighted ? "lp-flow-card active" : "lp-flow-card"
-                  }
-                  onMouseEnter={() => {
-                    setHoveredStep(idx);
-                    setActiveStep(idx);
-                  }}
-                  onMouseLeave={() => setHoveredStep(null)}
-                >
-                  <span className="lp-flow-num">{s.num}</span>
-                  <h3>{s.title}</h3>
-                  <p>{s.desc}</p>
-                </article>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* 주요 기능 그리드 */}
-        <section id="features" className="lp-section">
-          <div className="lp-section-head">
-            <span className="lp-section-kicker">FEATURES</span>
-            <h2 className="lp-h2">쓰는 즐거움을 해치지 않는 학습 도구</h2>
-          </div>
-          <div className="lp-feature-grid">
-            {FEATURES.map((f) => (
-              <article key={f.title} className="lp-feature-card">
-                <span className="lp-feature-badge">{f.badge}</span>
-                <h3>{f.title}</h3>
-                <p>{f.desc}</p>
-              </article>
+        <Hero />
+        <LearningFlow />
+        <CorrectionPreview />
+        <Features />
+        <section id="faq" className="lp-wrap lp-faq" aria-labelledby="faq-title">
+          <h2 id="faq-title">자주 묻는 질문</h2>
+          <div>
+            {QUESTIONS.map(({ title, answer }) => (
+              <Question key={title} title={title} answer={answer} />
             ))}
           </div>
         </section>
-
-        {/* 하단 CTA (오픈 에디토리얼 마무리 섹션) */}
-        <section className="lp-cta-section">
-          <div className="lp-cta-open">
-            <span className="lp-cta-kicker">START JOURNALING</span>
-            <h2>오늘의 첫 영어 문장을 남겨보세요</h2>
-            <p>
-              가입 없이 바로 체험해 보거나, Google 로그인으로 일기와 단어장을
-              영구 저장할 수 있어요.
-            </p>
-            <Link href="/journal" className="lp-cta-pill">
-              <span>내 일기장 열기</span>
-              <span className="lp-cta-arrow" aria-hidden="true">
-                →
-              </span>
-            </Link>
-          </div>
+        <section className="lp-closing">
+          <Sparkles />
+          <h2>오늘은 어떤 하루였나요?</h2>
+          <Link href="/journal" className="lp-button">첫 문장 쓰러 가기 <Arrow /></Link>
         </section>
       </main>
-
-      <footer className="lp-footer">
+      <footer className="lp-footer lp-wrap">
         <span>© AIary v2.0 · AI 영어 일기 첨삭 저널</span>
-        <div className="lp-footer-links">
-          <Link href="/journal">내 일기장</Link>
-          <a
-            href="https://github.com/hj7321/AIary"
-            target="_blank"
-            rel="noreferrer"
-          >
-            GitHub
-          </a>
-        </div>
+        <a href="https://github.com/hj7321/AIary" target="_blank" rel="noreferrer">GitHub ↗</a>
       </footer>
     </div>
   );
