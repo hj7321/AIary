@@ -9,6 +9,11 @@ import DiaryCalendar, { toDateKey } from "@/components/DiaryCalendar";
 import CommunityFeed from "@/components/CommunityFeed";
 import VocabReview from "@/components/VocabReview";
 import AuthButton from "@/components/AuthButton";
+import {
+  DeviceRecords,
+  PublicationControls,
+} from "@/components/JournalPrivacy";
+import { missedDates } from "@/components/guestImport.mjs";
 import ServerWakeNotice from "@/components/ServerWakeNotice";
 import WeeklyReport from "@/components/WeeklyReport";
 
@@ -54,6 +59,15 @@ function getAuthHeaders(extra = {}) {
   if (typeof window === "undefined") return extra;
   const token = localStorage.getItem(TOKEN_KEY);
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
+}
+
+function requestAccount(path, options) {
+  const request = createClient(API_BASE, {
+    token: localStorage.getItem(TOKEN_KEY),
+    signal: new AbortController().signal,
+    onExpired: () => {},
+  });
+  return request(path, options);
 }
 
 const SAMPLE_DIARY = {
@@ -116,6 +130,22 @@ function normalizeHistory(entry) {
   return [];
 }
 
+// 로그인하지 않고 이 브라우저에서 쓴 기록
+function readGuest() {
+  const { entries, vocab } = readAccountCache(null, false);
+  return {
+    entries: Object.fromEntries(
+      Object.entries(entries)
+        .filter(([, entry]) => typeof entry?.content === "string")
+        .map(([date, entry]) => [
+          date,
+          { ...entry, history: normalizeHistory(entry) },
+        ]),
+    ),
+    vocab: Array.isArray(vocab) ? vocab.filter((item) => item?.phrase) : [],
+  };
+}
+
 export default function Home() {
   const [view, setView] = useState("diary");
   const [calOpen, setCalOpen] = useState(false);
@@ -125,7 +155,6 @@ export default function Home() {
 
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
-  const [isPublic, setIsPublic] = useState(true);
   const [plan, setPlan] = useState("pro");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -150,6 +179,8 @@ export default function Home() {
   const [user, setUser] = useState(null);
   const [syncAttempt, setSyncAttempt] = useState(0);
   const [syncFailed, setSyncFailed] = useState(false);
+  const [synced, setSynced] = useState(false);
+  const [deviceGuest, setDeviceGuest] = useState(null);
 
   const activeRecord = history[activeHistoryIdx] || null;
   const result = activeRecord?.result || null;
@@ -166,13 +197,11 @@ export default function Home() {
     // 동기화를 기다리는 동안 날짜를 바꾸거나 작성한 초안을 보호한다.
     if (
       title === (previous?.title || "") &&
-      content === (previous?.content || "") &&
-      isPublic === (previous?.isPublic ?? true)
+      content === (previous?.content || "")
     ) {
       const entry = data.entries[dateKey];
       setTitle(entry?.title || "");
       setContent(entry?.content || "");
-      setIsPublic(entry?.isPublic ?? true);
       setHistory(normalizeHistory(entry));
       setActiveHistoryIdx(0);
     }
@@ -181,6 +210,21 @@ export default function Home() {
     setVocab(data.vocab);
     setDueCount(null);
   });
+
+  // 다른 탭에서 쓴 비회원 기록을 이 탭의 예전 상태로 덮어쓰지 않도록 바로 반영한다.
+  const applyGuestFromOtherTab = useEffectEvent((event) => {
+    const keys = [cacheKey(STORAGE_KEY, null), cacheKey(VOCAB_KEY, null)];
+    if (event.key !== null && !keys.includes(event.key)) return;
+    const guest = readGuest();
+    setDeviceGuest(guest);
+    if (!user) applyAccount(guest);
+  });
+
+  useEffect(() => {
+    const onStorage = (event) => applyGuestFromOtherTab(event);
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -192,10 +236,13 @@ export default function Home() {
         const token = localStorage.getItem(TOKEN_KEY); // ← 여기 추가
         const savedUser = readCache(USER_KEY, null);
 
-        // ← 여기 추가: 로그인 전이면 이전 캐시 표시 & 서버 동기화 요청 차단
+        const guest = readGuest();
+        setDeviceGuest(guest);
+
+        // 로그인 전이면 이 브라우저의 비회원 기록만 보여주고 서버에는 요청하지 않는다.
         if (!token || !savedUser) {
           setUser(null);
-          applyAccount({ entries: {}, vocab: [] });
+          applyAccount(guest);
           setSyncFailed(false);
           localStorage.removeItem(STORAGE_KEY);
           localStorage.removeItem(VOCAB_KEY);
@@ -234,6 +281,7 @@ export default function Home() {
           JSON.stringify(data.vocab),
         );
         localStorage.removeItem(migrationKey);
+        setSynced(true);
       } catch {
         if (!signal.aborted) setSyncFailed(true);
       }
@@ -246,6 +294,7 @@ export default function Home() {
 
   const retrySync = () => {
     setSyncFailed(false);
+    setSynced(false);
     setSyncAttempt((attempt) => attempt + 1);
   };
 
@@ -260,7 +309,6 @@ export default function Home() {
     setVocab([]);
     setTitle("");
     setContent("");
-    setIsPublic(true);
     setHistory([]);
     setSelectedVocab(null);
     setDueCount(null);
@@ -271,7 +319,20 @@ export default function Home() {
     retrySync();
   };
 
+  const savedEntry = entries[selectedDateKey];
+  const hasDraft =
+    Boolean(title.trim() || content.trim()) &&
+    (title !== (savedEntry?.title || "") ||
+      content !== (savedEntry?.content || ""));
+
   const handleLoginSuccess = (token, userData) => {
+    // 저장 전에 로그인해도 쓰던 글을 비회원 기록에 남겨 가져올 수 있게 한다.
+    if (!user && hasDraft) {
+      persistEntries({
+        ...latest.current.entries,
+        [selectedDateKey]: { ...savedEntry, title, content, history },
+      });
+    }
     localStorage.setItem(TOKEN_KEY, token);
     localStorage.setItem(USER_KEY, JSON.stringify(userData));
     changeAccount(userData);
@@ -298,6 +359,53 @@ export default function Home() {
     retrySync();
   };
 
+  const handleClearGuest = () => {
+    localStorage.removeItem(cacheKey(STORAGE_KEY, null));
+    localStorage.removeItem(cacheKey(VOCAB_KEY, null));
+    if (user) {
+      setDeviceGuest(readGuest());
+      return;
+    }
+    // 아직 저장하지 않고 쓰던 글은 지우지 않는다.
+    setHistory([]);
+    setUndoStack([]);
+    setAppliedNotice("");
+    setSelectedVocab(null);
+    retrySync();
+  };
+
+  // 선택한 비회원 기록을 계정에 복사한다. 브라우저의 원본은 그대로 둔다.
+  const handleImportGuest = async (selection) => {
+    assertSameAccount();
+    let missed;
+    try {
+      await requestAccount("sync/migrate", {
+        method: "POST",
+        body: { entries: selection.entries, vocab: [] },
+      });
+      // 서버는 이미 있는 날짜를 건너뛰므로 실제로 저장됐는지 확인한다.
+      const { entries: saved } = await requestAccount("diaries");
+      missed = missedDates(selection.entries, saved);
+      // 가져오지 못한 일기의 표현이 계정의 다른 일기에 연결되지 않게 한다.
+      await requestAccount("sync/migrate", {
+        method: "POST",
+        body: {
+          entries: {},
+          vocab: selection.vocab.filter(
+            (item) => !missed.includes(item.sourceDateKey),
+          ),
+        },
+      });
+    } finally {
+      if (latest.current.user?.id === user?.id) retrySync();
+    }
+    if (missed.length) {
+      throw new Error(
+        `${missed.join(", ")}에는 계정에 다른 일기가 있어 가져오지 못했어요. 다른 날짜를 선택해 주세요.`,
+      );
+    }
+  };
+
   // 저장/해제 토글
   const handleToggleVocab = (item) => {
     const exists = vocab.some(
@@ -310,6 +418,7 @@ export default function Home() {
       : [{ ...item, savedAt: new Date().toISOString() }, ...vocab];
     setVocab(next);
     localStorage.setItem(cacheKey(VOCAB_KEY, user), JSON.stringify(next));
+    if (!user) return; // 비회원 기록은 이 브라우저에만 보관한다.
     wakeFetch(`${API_BASE}/api/vocab`, {
       method: exists ? "DELETE" : "POST",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
@@ -321,6 +430,7 @@ export default function Home() {
     const next = vocab.filter((v) => v.phrase !== phrase);
     setVocab(next);
     localStorage.setItem(cacheKey(VOCAB_KEY, user), JSON.stringify(next));
+    if (!user) return; // 비회원 기록은 이 브라우저에만 보관한다.
     wakeFetch(`${API_BASE}/api/vocab`, {
       method: "DELETE",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
@@ -370,6 +480,8 @@ export default function Home() {
       );
       setVocab(next);
       localStorage.setItem(cacheKey(VOCAB_KEY, user), JSON.stringify(next));
+      setMeaningVisible(true);
+      if (!user) return;
       wakeFetch(`${API_BASE}/api/vocab/meaning`, {
         method: "PATCH",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
@@ -378,7 +490,6 @@ export default function Home() {
           meaningKo: updated.meaningKo,
         }),
       }).catch((err) => console.error("meaning sync error:", err));
-      setMeaningVisible(true);
     } catch (err) {
       alert(err.message);
     } finally {
@@ -404,7 +515,6 @@ export default function Home() {
     const existing = entries[dateKey];
     setTitle(existing?.title || "");
     setContent(existing?.content || "");
-    setIsPublic(existing?.isPublic ?? true);
     const nextHistory = normalizeHistory(existing);
     setHistory(nextHistory);
 
@@ -425,15 +535,31 @@ export default function Home() {
     setActiveTone("casual");
   };
 
-  const handleDeleteEntry = () => {
+  const handleDeleteEntry = async () => {
     if (!selectedDateKey || !entries[selectedDateKey]) return;
+    const { publication } = entries[selectedDateKey];
+    if (publication) {
+      // 공개 글이 남은 채 화면에서만 사라지지 않도록 서버 삭제를 먼저 확인한다.
+      try {
+        assertSameAccount();
+        await requestAccount(`diaries/${encodeURIComponent(selectedDateKey)}`, {
+          method: "DELETE",
+        });
+      } catch (err) {
+        alert(`일기를 삭제하지 못했어요. ${err.message}`);
+        return;
+      }
+      if (latest.current.user?.id !== user?.id) return;
+    }
     const next = { ...latest.current.entries };
     delete next[selectedDateKey];
     persistEntries(next);
-    wakeFetch(`${API_BASE}/api/diaries/${encodeURIComponent(selectedDateKey)}`, {
-      method: "DELETE",
-      headers: getAuthHeaders(),
-    }).catch((err) => console.error("diary delete error:", err));
+    if (user && !publication) {
+      wakeFetch(`${API_BASE}/api/diaries/${encodeURIComponent(selectedDateKey)}`, {
+        method: "DELETE",
+        headers: getAuthHeaders(),
+      }).catch((err) => console.error("diary delete error:", err));
+    }
     setTitle("");
     setContent("");
     setHistory([]);
@@ -454,11 +580,49 @@ export default function Home() {
       ...current,
       [selectedDateKey]: merged,
     });
+    if (!user) return;
     wakeFetch(`${API_BASE}/api/diaries/${encodeURIComponent(selectedDateKey)}`, {
       method: "PUT",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(merged),
     }).catch((err) => console.error("diary save error:", err));
+  };
+
+  // 다른 탭에서 계정을 바꾸면 토큰도 바뀌므로 화면에 보이는 계정인지 확인한다.
+  const assertSameAccount = () => {
+    if (readCache(USER_KEY, null)?.id !== user?.id) {
+      throw new Error("다른 탭에서 계정이 바뀌었어요. 새로고침해 주세요.");
+    }
+  };
+
+  // 확인 창에서 미리 본 저장본을 게시하거나 공개를 취소한다.
+  const savePublication = async (method) => {
+    const dateKey = selectedDateKey;
+    const { title: savedTitle = "", content: savedContent } = entries[dateKey];
+    assertSameAccount();
+    let publication;
+    try {
+      ({ publication } = await requestAccount(
+        `diaries/${encodeURIComponent(dateKey)}/publication`,
+        {
+          method,
+          body:
+            method === "PUT"
+              ? { title: savedTitle, content: savedContent }
+              : undefined,
+        },
+      ));
+    } catch (err) {
+      // 응답만 끊겼을 수 있으므로 실제 공개 상태를 다시 불러온다.
+      retrySync();
+      throw err;
+    }
+    const current = latest.current;
+    if (current.user?.id !== user?.id || !current.entries[dateKey]) return;
+    persistEntries({
+      ...current.entries,
+      [dateKey]: { ...current.entries[dateKey], publication },
+    });
   };
 
   // 버전 전체 적용 (되돌리기 스택에 이전 본문 저장)
@@ -545,7 +709,6 @@ export default function Home() {
       updateCurrentEntry({
         title: title.trim(),
         content: content.trim(),
-        isPublic,
         history: nextHistory,
       });
     } catch (err) {
@@ -702,6 +865,22 @@ export default function Home() {
           </div>
         )}
 
+        <DeviceRecords
+          key={user?.id || "guest"}
+          user={user}
+          guest={user ? deviceGuest : { entries, vocab }}
+          // 저장하지 않은 글이 있는 날짜도 이미 쓰는 날짜로 본다.
+          entries={
+            hasDraft && !savedEntry
+              ? { ...entries, [selectedDateKey]: { title, content } }
+              : entries
+          }
+          vocab={vocab}
+          disabled={loading || Boolean(user && !synced)}
+          onClearGuest={handleClearGuest}
+          onImport={handleImportGuest}
+        />
+
         <AuthButton
           user={user}
           onLoginSuccess={handleLoginSuccess}
@@ -778,20 +957,15 @@ export default function Home() {
                 <div className="toolbar-left">
                   <span className="word-counter">{wordCount} words</span>
                   <span className="tb-sep" />
-                  <label className="public-switch">
-                    <input
-                      type="checkbox"
-                      checked={isPublic}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setIsPublic(checked);
-                        if (entries[selectedDateKey]) {
-                          updateCurrentEntry({ isPublic: checked });
-                        }
-                      }}
-                    />
-                    <span>모두의 일기에 공개</span>
-                  </label>
+                  <PublicationControls
+                    key={`${user?.id}:${selectedDateKey}`}
+                    user={user}
+                    dateKey={selectedDateKey}
+                    entry={entries[selectedDateKey]}
+                    disabled={loading || !synced}
+                    onPublish={() => savePublication("PUT")}
+                    onUnpublish={() => savePublication("DELETE")}
+                  />
                 </div>
 
                 <div className="toolbar-right">
@@ -1127,10 +1301,10 @@ export default function Home() {
 
         {view === "community" && (
           <CommunityFeed
-            myEntries={entries}
             savedVocab={vocab}
             onToggleVocab={handleToggleVocab}
             isLoggedIn={Boolean(user)}
+            request={requestAccount}
           />
         )}
 
@@ -1171,6 +1345,7 @@ export default function Home() {
 
             {vocabTab === "review" ? (
               <VocabReview
+                key={String(synced)}
                 isLoggedIn={Boolean(user)}
                 onCountChange={setDueCount}
               />

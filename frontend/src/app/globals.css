@@ -494,17 +494,6 @@ body {
   background: var(--rule);
 }
 
-.public-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-}
-
-.public-switch input {
-  accent-color: var(--forest);
-}
-
 .toolbar-right {
   display: flex;
   align-items: center;
@@ -672,7 +661,12 @@ body {
   cursor: pointer;
 }
 
-.outline-btn:hover,
+.outline-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.outline-btn:hover:not(:disabled),
 .outline-btn.active {
   border-color: var(--forest);
   background: var(--sage-tint);
