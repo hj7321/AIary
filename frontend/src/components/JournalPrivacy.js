@@ -68,17 +68,61 @@ function Confirmation({
   );
 }
 
+const SAVE_LABELS = {
+  saving: "저장 중…",
+  saved: "저장됨",
+  local: "이 브라우저에 저장됨", // 서버 기록을 불러오면 이어서 보낸다.
+};
+
+export function SaveStatus({ state, onRetry }) {
+  if (!state) return null;
+  if (state.status !== "failed") return <span>{SAVE_LABELS[state.status]}</span>;
+  return (
+    <span className={styles.failed} role="alert">
+      저장하지 못했어요. {state.message}
+      {onRetry && <button type="button" onClick={onRetry}>다시 저장</button>}
+    </span>
+  );
+}
+
+export function SaveConflict({ server, onResolve }) {
+  return (
+    <section className={styles.conflict} aria-label="저장할 글 고르기">
+      <p>
+        <strong>다른 곳에서 이 날짜의 일기를 바꿨어요.</strong> 위에는 이 기기에서 쓴 글이 보여요.
+        고르지 않은 글은 사라져요.
+      </p>
+      <article className={styles.preview}>
+        <div>계정에 저장된 글</div>
+        <h3>{server.title?.trim() || "제목 없는 일기"}</h3>
+        <p>{server.content}</p>
+      </article>
+      <div className={styles.row}>
+        <button type="button" className="outline-btn" onClick={() => onResolve(true)}>
+          이 기기에서 쓴 글로 저장
+        </button>
+        <button type="button" className="outline-btn" onClick={() => onResolve(false)}>
+          계정에 저장된 글 쓰기
+        </button>
+      </div>
+    </section>
+  );
+}
+
 export function PublicationControls({
-  user, dateKey, entry, disabled, onPublish, onUnpublish,
+  user, dateKey, entry, blocked, onPublish, onUnpublish,
 }) {
   const [dialog, setDialog] = useState(null);
+  const reasonId = useId();
   const posted = entry?.publication;
   const changed = posted &&
     (posted.title !== entry.title || posted.content !== entry.content);
-  const cannotPublish = disabled || !entry?.content?.trim();
+  const disabled = Boolean(blocked);
+  const reason = blocked || (entry?.content?.trim() ? "" : "본문을 쓰면 게시할 수 있어요.");
+  const cannotPublish = Boolean(reason);
   const close = () => setDialog(null);
   if (!user) {
-    return <div className={styles.row}>비공개 · 비회원 기록은 이 브라우저에만 보관돼요.</div>;
+    return <div className={styles.row}>비공개 · 이 브라우저에만 저장돼요. 로그인하면 게시할 수 있어요.</div>;
   }
   return (
     <div className={styles.row}>
@@ -95,10 +139,12 @@ export function PublicationControls({
       )}
       {(!posted || changed) && (
         <button type="button" className="outline-btn" disabled={cannotPublish}
+          aria-describedby={reason ? reasonId : undefined}
           onClick={() => setDialog("publish")}>
           {posted ? "다시 게시하기" : "게시하기"}
         </button>
       )}
+      {reason && <span id={reasonId}>{reason}</span>}
       {dialog === "publish" && (
         <Confirmation title="모두의 일기에 게시할까요?" action="공개 게시하기"
           disabled={cannotPublish} onConfirm={onPublish} onClose={close}

@@ -56,7 +56,7 @@ body {
 
 @media (max-width: 900px) {
   .journal-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -482,6 +482,8 @@ body {
 
 .toolbar-left {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 12px;
   font-size: 13px;
