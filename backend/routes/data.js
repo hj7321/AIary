@@ -3,16 +3,24 @@ const { fsrs, createEmptyCard, Rating } = require("ts-fsrs");
 const Diary = require("../models/Diary");
 const Vocab = require("../models/Vocab");
 const User = require("../models/User");
-const { optionalAuth } = require("../middleware/auth");
+const { optionalAuth, requireAuth } = require("../middleware/auth");
 
 const router = express.Router();
 const DEFAULT_USER_ID = "demo";
 const scheduler = fsrs();
 
+// app.js에서 전역 파서보다 먼저 등록되므로 본문을 여기서 읽는다.
+// 일기는 쌓인 첨삭 기록까지 함께 보내므로 로그인한 요청에만 한도를 늘린다.
+const diaryJson = express.json({ limit: "5mb" });
+router.post("/sync/migrate", requireAuth, diaryJson);
+router.put("/diaries/:dateKey", requireAuth, diaryJson);
+router.use(express.json());
 router.use(optionalAuth);
 
+// 개인 기록 라우트는 모두 requireAuth를 거친다. 공용 계정으로 대신 저장하면
+// 로그인이 만료된 사용자의 일기를 누구나 읽을 수 있게 된다.
 function getUserId(req) {
-  return req.user?.userId || DEFAULT_USER_ID;
+  return req.user.userId;
 }
 
 function toFsrsCard(doc) {
@@ -34,7 +42,7 @@ function formatInterval(dueDate, now) {
 }
 
 // ── 일기 API ───────────────────────────────
-router.get("/diaries", async (req, res) => {
+router.get("/diaries", requireAuth, async (req, res) => {
   try {
     const userId = getUserId(req);
     const docs = await Diary.find({ userId }).lean();
@@ -43,8 +51,9 @@ router.get("/diaries", async (req, res) => {
       entries[d.dateKey] = {
         title: d.title || "",
         content: d.content || "",
-        isPublic: d.isPublic ?? true,
+        publication: d.publication ?? null,
         history: Array.isArray(d.history) ? d.history : [],
+        revision: d.revision ?? 0,
       };
     }
     res.json({ entries });
@@ -54,20 +63,19 @@ router.get("/diaries", async (req, res) => {
   }
 });
 
-router.put("/diaries/:dateKey", async (req, res) => {
+router.put("/diaries/:dateKey", requireAuth, async (req, res) => {
   try {
     const userId = getUserId(req);
     const { dateKey } = req.params;
     const {
       title = "",
       content = "",
-      isPublic = true,
       history = [],
     } = req.body || {};
 
     const doc = await Diary.findOneAndUpdate(
       { userId, dateKey },
-      { $set: { title, content, isPublic, history } },
+      { $set: { title, content, history } },
       { upsert: true, new: true },
     ).lean();
 
@@ -78,7 +86,7 @@ router.put("/diaries/:dateKey", async (req, res) => {
   }
 });
 
-router.delete("/diaries/:dateKey", async (req, res) => {
+router.delete("/diaries/:dateKey", requireAuth, async (req, res) => {
   try {
     const userId = getUserId(req);
     await Diary.deleteOne({ userId, dateKey: req.params.dateKey });
@@ -89,24 +97,76 @@ router.delete("/diaries/:dateKey", async (req, res) => {
   }
 });
 
+// 게시: 작성자가 미리 보고 확인한 제목과 본문만 공개 사본으로 저장한다.
+router.put("/diaries/:dateKey/publication", requireAuth, async (req, res) => {
+  try {
+    const { userId, name } = req.user;
+    const { dateKey } = req.params;
+    const { title = "", content } = req.body || {};
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(dateKey) ||
+      typeof title !== "string" ||
+      typeof content !== "string" ||
+      !content.trim()
+    ) {
+      return res.status(400).json({ error: "게시할 일기 내용이 없습니다." });
+    }
+
+    const publication = {
+      title,
+      content,
+      author: name || "학습자",
+      publishedAt: new Date(),
+    };
+    // 일기 저장 요청보다 먼저 도착해도 게시할 수 있도록 없으면 함께 만든다.
+    await Diary.findOneAndUpdate(
+      { userId, dateKey },
+      { $set: { publication }, $setOnInsert: { title, content } },
+      { upsert: true, new: true },
+    ).lean();
+
+    res.json({ ok: true, publication });
+  } catch (err) {
+    console.error("PUT /api/diaries/publication error:", err);
+    res.status(500).json({ error: "일기를 게시하지 못했습니다." });
+  }
+});
+
+router.delete("/diaries/:dateKey/publication", requireAuth, async (req, res) => {
+  try {
+    await Diary.updateOne(
+      { userId: req.user.userId, dateKey: req.params.dateKey },
+      { $set: { publication: null } },
+    );
+    res.json({ ok: true, publication: null });
+  } catch (err) {
+    console.error("DELETE /api/diaries/publication error:", err);
+    res.status(500).json({ error: "공개를 취소하지 못했습니다." });
+  }
+});
+
 // ── 모두의 일기 (실제 공개 일기) ───────────
 router.get("/community", optionalAuth, async (req, res) => {
   try {
     // 비로그인 시 반드시 null (DEFAULT_USER_ID 등으로 fallback 하지 않기)
     const currentUserId = req.user?.userId || null;
 
+    // 직접 게시한 사본만 내보낸다. 예전 공개 기본값(isPublic)만 있는 일기는 제외한다.
     const docs = await Diary.find({
-      isPublic: true,
+      publication: { $ne: null },
       userId: { $ne: DEFAULT_USER_ID },
     })
-      .sort({ dateKey: -1, updatedAt: -1 })
+      .sort({ "publication.publishedAt": -1 })
       .limit(50)
       .lean();
 
-    // ... userMap 조회 로직 유지 ...
-
     const items = docs.map((d) => ({
-      // ... 기존 필드들 유지 ...
+      id: String(d._id),
+      dateKey: d.dateKey,
+      title: d.publication.title,
+      content: d.publication.content,
+      author: d.publication.author,
+      publishedAt: d.publication.publishedAt,
       isMine: Boolean(currentUserId && d.userId === currentUserId),
     }));
 
@@ -118,7 +178,7 @@ router.get("/community", optionalAuth, async (req, res) => {
 });
 
 // ── 단어장 API ─────────────────────────────
-router.get("/vocab", async (req, res) => {
+router.get("/vocab", requireAuth, async (req, res) => {
   try {
     const userId = getUserId(req);
     const items = await Vocab.find({ userId }).sort({ createdAt: -1 }).lean();
@@ -129,7 +189,7 @@ router.get("/vocab", async (req, res) => {
   }
 });
 
-router.post("/vocab", async (req, res) => {
+router.post("/vocab", requireAuth, async (req, res) => {
   try {
     const userId = getUserId(req);
     const {
@@ -166,7 +226,7 @@ router.post("/vocab", async (req, res) => {
   }
 });
 
-router.patch("/vocab/meaning", async (req, res) => {
+router.patch("/vocab/meaning", requireAuth, async (req, res) => {
   try {
     const userId = getUserId(req);
     const { phrase, meaningKo } = req.body || {};
@@ -183,7 +243,7 @@ router.patch("/vocab/meaning", async (req, res) => {
   }
 });
 
-router.delete("/vocab", async (req, res) => {
+router.delete("/vocab", requireAuth, async (req, res) => {
   try {
     const userId = getUserId(req);
     const { phrase } = req.body || {};
@@ -198,7 +258,7 @@ router.delete("/vocab", async (req, res) => {
 });
 
 // ── ts-fsrs 복습 API ───────────────────────
-router.get("/vocab/due", async (req, res) => {
+router.get("/vocab/due", requireAuth, async (req, res) => {
   try {
     const userId = getUserId(req);
     const now = new Date();
@@ -230,7 +290,7 @@ router.get("/vocab/due", async (req, res) => {
   }
 });
 
-router.post("/vocab/review", async (req, res) => {
+router.post("/vocab/review", requireAuth, async (req, res) => {
   try {
     const userId = getUserId(req);
     const { phrase, rating } = req.body || {};
@@ -281,7 +341,7 @@ router.post("/vocab/review", async (req, res) => {
 });
 
 // ── 기존 localStorage 데이터 1회 이관용 ────
-router.post("/sync/migrate", async (req, res) => {
+router.post("/sync/migrate", requireAuth, async (req, res) => {
   try {
     const userId = getUserId(req);
     const { entries = {}, vocab = [] } = req.body || {};
@@ -293,7 +353,6 @@ router.post("/sync/migrate", async (req, res) => {
           $setOnInsert: {
             title: entry.title || "",
             content: entry.content || "",
-            isPublic: entry.isPublic ?? true,
             history: Array.isArray(entry.history) ? entry.history : [],
           },
         },
@@ -326,7 +385,7 @@ router.post("/sync/migrate", async (req, res) => {
 });
 
 // ── 주간 영어 DNA 리포트 API (최근 7일 집계) ────
-router.get("/report/weekly", async (req, res) => {
+router.get("/report/weekly", requireAuth, async (req, res) => {
   try {
     const userId = getUserId(req);
     const now = new Date();

@@ -2,13 +2,14 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 const LIKES_KEY = "aiary_community_likes_v1";
 
-function getAuthHeaders(extra = {}) {
-  if (typeof window === "undefined") return extra;
-  const token = localStorage.getItem("aiary_token");
-  return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
+function readLikes() {
+  try {
+    return JSON.parse(localStorage.getItem(LIKES_KEY)) || {};
+  } catch {
+    return {};
+  }
 }
 
 // 다른 유저의 공개 일기가 아직 없을 때 피드가 비어 보이지 않도록 보여주는 샘플
@@ -18,7 +19,7 @@ const SAMPLE_POSTS = [
     author: "Mina",
     level: "B1",
     mood: "뿌듯함",
-    dateKey: "2026-12-18",
+    dateKey: "2026-12-22",
     title: "Late night ramen",
     content:
       "I worked late today and felt completely wiped out. On my way home, I grabbed a quick bowl of ramen and it totally hit the spot.",
@@ -31,6 +32,23 @@ const SAMPLE_POSTS = [
         phrase: "hit the spot",
         meaning: "(음식 등이) 딱 원하던 맛이다, 최고다",
       },
+    ],
+  },
+  {
+    id: "sample-david-2",
+    author: "David",
+    level: "B2",
+    mood: "상쾌함",
+    dateKey: "2026-12-23",
+    title: "Morning walk by the Han River",
+    content:
+      "I woke up early and went for a brisk walk along the river to clear my head. The crisp winter air really lifted my mood for the rest of the day.",
+    isMine: false,
+    isSample: true,
+    baseLikes: 8,
+    expressions: [
+      { phrase: "clear my head", meaning: "머리를 식히다, 생각을 정리하다" },
+      { phrase: "lift my mood", meaning: "기분을 한결 좋게 만들다" },
     ],
   },
 ];
@@ -58,21 +76,14 @@ export default function CommunityFeed({
   savedVocab = [],
   onToggleVocab,
   isLoggedIn = false,
+  request,
+  vocabBusy = false,
 }) {
   const [posts, setPosts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
-  const [likes, setLikes] = useState({});
-
-  useEffect(() => {
-    try {
-      const savedLikes = JSON.parse(localStorage.getItem(LIKES_KEY) || "{}");
-      setLikes(savedLikes);
-    } catch {
-      setLikes({});
-    }
-  }, []);
+  const [likes, setLikes] = useState(readLikes);
 
   useEffect(() => {
     let cancelled = false;
@@ -80,24 +91,27 @@ export default function CommunityFeed({
       setLoading(true);
       setError("");
       try {
-        const res = await fetch(`${API_BASE}/api/community`, {
-          headers: getAuthHeaders(),
-        });
-        if (!res.ok) throw new Error("공개 일기를 불러오지 못했습니다.");
-        const data = await res.json();
-        const serverItems = Array.isArray(data.items) ? data.items : [];
+        const data = await request("community");
+        if (!Array.isArray(data?.items)) {
+          throw new Error("공개 일기를 불러오지 못했어요.");
+        }
 
-        // ← 여기 추가: 비로그인일 때는 isMine을 무조건 false로 처리
-        const normalized = serverItems.map((item) => ({
-          ...item,
-          isMine: Boolean(isLoggedIn && item.isMine),
-        }));
+        // 예전 공개 기본값으로 저장된 일기는 표시하지 않는다.
+        const normalized = data.items
+          .filter((item) => item?.publishedAt && item.content?.trim())
+          .map((item) => ({
+            id: item.id,
+            dateKey: item.dateKey,
+            title: item.title?.trim() || "제목 없는 일기",
+            content: item.content,
+            author: item.author || "학습자",
+            isMine: Boolean(isLoggedIn && item.isMine),
+          }));
 
-        // 다른 실제 사용자의 글이 아직 없으면 샘플 1개를 아래에 붙여 자연스럽게 유지
-        const hasOtherUsers = normalized.some((item) => !item.isMine);
-        const merged = hasOtherUsers
-          ? normalized
-          : [...normalized, ...SAMPLE_POSTS];
+        // 다른 실제 사용자의 글이 2개 미만이면 더미 글로 자연스럽게 채움
+        const otherCount = normalized.filter((item) => !item.isMine).length;
+        const neededSamples = Math.max(0, 2 - otherCount);
+        const merged = [...normalized, ...SAMPLE_POSTS.slice(0, neededSamples)];
 
         if (!cancelled) setPosts(merged);
       } catch (err) {
@@ -113,7 +127,7 @@ export default function CommunityFeed({
     return () => {
       cancelled = true;
     };
-  }, [isLoggedIn]); // ← 여기 변경: [] → [isLoggedIn]
+  }, [isLoggedIn, request]);
 
   const toggleLike = (id) => {
     setLikes((prev) => {
@@ -192,12 +206,12 @@ export default function CommunityFeed({
                     <div>
                       <div className="author-name">
                         {item.author}{" "}
-                        <span className="level-badge">{item.level}</span>
+                        {item.level && <span className="level-badge">{item.level}</span>}
                       </div>
                       <div className="feed-date">{item.dateKey}</div>
                     </div>
                   </div>
-                  <span className="mood-pill">{item.mood}</span>
+                  {item.mood && <span className="mood-pill">{item.mood}</span>}
                 </div>
 
                 <h3 className="feed-title">{item.title}</h3>
@@ -222,6 +236,7 @@ export default function CommunityFeed({
                           </div>
                           <button
                             type="button"
+                            disabled={vocabBusy}
                             className={
                               saved
                                 ? "outline-btn mini applied nowrap"

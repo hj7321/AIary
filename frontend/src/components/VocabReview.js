@@ -1,8 +1,15 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
+import { wakeFetch } from "@/lib/serverWake.mjs";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
+
+function getAuthHeaders(extra = {}) {
+  if (typeof window === "undefined") return extra;
+  const token = localStorage.getItem("aiary_token");
+  return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
+}
 
 const RATINGS = [
   { value: 1, label: "다시", cls: "again" },
@@ -11,7 +18,7 @@ const RATINGS = [
   { value: 4, label: "쉬움", cls: "easy" },
 ];
 
-export default function VocabReview({ onCountChange }) {
+export default function VocabReview({ isLoggedIn = false, onCountChange }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showAnswer, setShowAnswer] = useState(false);
@@ -21,11 +28,27 @@ export default function VocabReview({ onCountChange }) {
   const [error, setError] = useState("");
 
   const fetchDue = useCallback(async () => {
+    const token =
+      typeof window !== "undefined"
+        ? localStorage.getItem("aiary_token")
+        : null;
+
+    if (!isLoggedIn || !token) {
+      setItems([]);
+      setShowAnswer(false);
+      setError("");
+      setLoading(false);
+      onCountChange?.(0);
+      return;
+    }
+
     setLoading(true);
     setError("");
     setShowAnswer(false);
     try {
-      const res = await fetch(`${API_BASE}/api/vocab/due`);
+      const res = await wakeFetch(`${API_BASE}/api/vocab/due`, {
+        headers: getAuthHeaders(),
+      });
       if (!res.ok) throw new Error("복습 카드를 불러오지 못했습니다.");
       const data = await res.json();
       const list = Array.isArray(data.items) ? data.items : [];
@@ -36,7 +59,7 @@ export default function VocabReview({ onCountChange }) {
     } finally {
       setLoading(false);
     }
-  }, [onCountChange]);
+  }, [isLoggedIn, onCountChange]);
 
   useEffect(() => {
     fetchDue();
@@ -52,21 +75,21 @@ export default function VocabReview({ onCountChange }) {
     if (!current.meaningKo) {
       setTranslating(true);
       try {
-        const res = await fetch(`${API_BASE}/api/vocab/translate`, {
+        const res = await wakeFetch(`${API_BASE}/api/vocab/translate`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ phrase: current.phrase }),
         });
         if (res.ok) {
           const data = await res.json();
-          const meaningKo = data.meaningKo || "";
+          const meaningKo = data.data?.meaningKo || "";
           if (meaningKo) {
             setItems((prev) =>
               prev.map((it, idx) => (idx === 0 ? { ...it, meaningKo } : it)),
             );
-            fetch(`${API_BASE}/api/vocab/meaning`, {
+            wakeFetch(`${API_BASE}/api/vocab/meaning`, {
               method: "PATCH",
-              headers: { "Content-Type": "application/json" },
+              headers: getAuthHeaders({ "Content-Type": "application/json" }),
               body: JSON.stringify({ phrase: current.phrase, meaningKo }),
             }).catch(() => {});
           }
@@ -82,9 +105,9 @@ export default function VocabReview({ onCountChange }) {
     setSubmitting(true);
     setError("");
     try {
-      const res = await fetch(`${API_BASE}/api/vocab/review`, {
+      const res = await wakeFetch(`${API_BASE}/api/vocab/review`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ phrase: current.phrase, rating }),
       });
       if (!res.ok) throw new Error("복습 결과 저장에 실패했습니다.");
@@ -103,6 +126,18 @@ export default function VocabReview({ onCountChange }) {
       setSubmitting(false);
     }
   };
+
+  if (!isLoggedIn) {
+    return (
+      <div className="review-empty">
+        <div className="review-done-title">로그인이 필요한 기능이에요</div>
+        <p className="review-done-sub">
+          왼쪽 아래 Google로 로그인하면 담아둔 표현을 간격 반복(FSRS)으로 복습할
+          수 있어요.
+        </p>
+      </div>
+    );
+  }
 
   if (loading) {
     return <div className="review-empty">복습 카드를 불러오는 중…</div>;

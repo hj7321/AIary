@@ -2,7 +2,7 @@ const mongoose = require("mongoose");
 
 const vocabSchema = new mongoose.Schema(
   {
-    userId: { type: String, default: "demo", index: true },
+    userId: { type: String, required: true, index: true },
     phrase: { type: String, required: true },
     meaning: { type: String, default: "내 일기 추천 표현" },
     meaningKo: { type: String, default: "" },

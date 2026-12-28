@@ -6,7 +6,11 @@ function verifyToken(req) {
   const token = header.slice(7).trim();
   if (!token) return null;
   try {
-    return jwt.verify(token, process.env.JWT_SECRET);
+    const payload = jwt.verify(token, process.env.JWT_SECRET);
+    if (typeof payload.userId !== "string" || !payload.userId.trim() || payload.userId === "demo") {
+      return null;
+    }
+    return payload;
   } catch {
     return null;
   }

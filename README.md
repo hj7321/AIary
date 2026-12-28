@@ -45,7 +45,7 @@
 
 * **모두의 일기**
 
-  * MongoDB에 공개(`isPublic: true`)로 저장된 일기 실시간 피드
+  * 저장한 일기는 기본 비공개이며, `게시하기`에서 미리 본 제목·본문만 공개 피드에 표시 (수정 후 다시 게시, 공개 취소 지원)
 
   * 키워드·표현 검색, 좋아요, 마음에 드는 표현 `+ 담기` / 해제 토글
 
@@ -189,7 +189,9 @@ npm run dev
 | `GET` | `/api/diaries` | 내 일기 전체 조회 | 
 | `PUT` | `/api/diaries/:dateKey` | 날짜별 일기 및 첨삭 히스토리 저장 | 
 | `DELETE` | `/api/diaries/:dateKey` | 일기 삭제 (단어장 표현은 보존) | 
-| `GET` | `/api/community` | 공개 일기(`isPublic: true`) 피드 조회 | 
+| `PUT` | `/api/diaries/:dateKey/publication` | 확인한 제목·본문을 모두의 일기에 게시 | 
+| `DELETE` | `/api/diaries/:dateKey/publication` | 공개 취소 (내 일기는 유지) | 
+| `GET` | `/api/community` | 게시된 일기 피드 조회 (제목·본문·작성자·게시일) | 
 | `GET` | `/api/vocab` | 내 단어장 목록 조회 | 
 | `POST` | `/api/vocab` | 단어장 표현 저장 | 
 | `PATCH` | `/api/vocab/meaning` | 단어장 한국어 뜻 저장 | 
@@ -205,4 +207,4 @@ npm run dev
 
 * **Backend (Render)**: `https://aiary-backend.onrender.com` (Root Directory: `backend`, Build: `npm install`, Start: `node app.js`)
 
-* Render 무료 플랜 특성상 15분 이상 유휴 상태 이후 첫 요청은 깨어나는 데 약 30\~50초가 소요될 수 있습니다.
+* Render 무료 플랜 특성상 15분 이상 유휴 상태 이후 첫 요청은 깨어나는 데 약 1분이 소요될 수 있습니다. 화면은 최대 90초까지 기다리며 "서버를 깨우는 중" 안내를 표시합니다.

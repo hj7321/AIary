@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { GoogleOAuthProvider, GoogleLogin } from "@react-oauth/google";
+import { wakeFetch } from "@/lib/serverWake.mjs";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 const GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "";
@@ -34,7 +35,7 @@ function AuthButtonInner({ user, onLoginSuccess, onLogout }) {
 
   const handleSuccess = async (credentialResponse) => {
     try {
-      const res = await fetch(`${API_BASE}/api/auth/google`, {
+      const res = await wakeFetch(`${API_BASE}/api/auth/google`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ credential: credentialResponse.credential }),
