@@ -207,4 +207,4 @@ npm run dev
 
 * **Backend (Render)**: `https://aiary-backend.onrender.com` (Root Directory: `backend`, Build: `npm install`, Start: `node app.js`)
 
-* Render 무료 플랜 특성상 15분 이상 유휴 상태 이후 첫 요청은 깨어나는 데 약 30\~50초가 소요될 수 있습니다.
+* Render 무료 플랜 특성상 15분 이상 유휴 상태 이후 첫 요청은 깨어나는 데 약 1분이 소요될 수 있습니다. 화면은 최대 90초까지 기다리며 "서버를 깨우는 중" 안내를 표시합니다.

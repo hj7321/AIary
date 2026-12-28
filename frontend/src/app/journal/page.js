@@ -1,13 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import Image from "next/image";
-import { loadAccount } from "@/lib/account.mjs";
+import { createClient, loadAccount } from "@/lib/account.mjs";
+import { wakeFetch } from "@/lib/serverWake.mjs";
 import DiaryCalendar, { toDateKey } from "@/components/DiaryCalendar";
 import CommunityFeed from "@/components/CommunityFeed";
 import VocabReview from "@/components/VocabReview";
 import AuthButton from "@/components/AuthButton";
+import ServerWakeNotice from "@/components/ServerWakeNotice";
 import WeeklyReport from "@/components/WeeklyReport";
 
 const STORAGE_KEY = "aiary_entries_v1";
@@ -152,6 +154,12 @@ export default function Home() {
   const activeRecord = history[activeHistoryIdx] || null;
   const result = activeRecord?.result || null;
 
+  // 응답을 기다리는 동안 동기화된 내용을 예전 상태로 덮어쓰지 않도록 최신 값을 읽는다.
+  const latest = useRef({ entries, vocab, user });
+  useEffect(() => {
+    latest.current = { entries, vocab, user };
+  }, [entries, vocab, user]);
+
   const applyAccount = useEffectEvent((data) => {
     const dateKey = selectedDateKey || toDateKey(new Date());
     const previous = entries[dateKey];
@@ -199,12 +207,21 @@ export default function Home() {
         setUser(savedUser);
         applyAccount(cache);
 
-        const data = await loadAccount(API_BASE, {
-          userId: savedUser?.id,
-          headers: getAuthHeaders(),
-          signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-          migration: localStorage.getItem(migrationKey) ? cache : null,
+        // 요청마다 제한 시간을 따로 두어 서버가 깨어나는 시간을 기다린다.
+        const request = createClient(API_BASE, {
+          token,
+          signal,
+          onExpired: () => {},
         });
+        const data = await loadAccount(
+          request,
+          savedUser.id,
+          // 서버를 기다리는 동안 지운 항목이 되살아나지 않도록 보내기 직전에 읽는다.
+          () =>
+            localStorage.getItem(migrationKey)
+              ? readAccountCache(savedUser, false)
+              : null,
+        );
         if (signal.aborted) return;
 
         applyAccount(data);
@@ -277,6 +294,8 @@ export default function Home() {
     setAppliedNotice("");
     setUndoStack([]);
     setShowCommentKo(false);
+    // 진행 중인 동기화를 취소해 로그아웃한 계정의 기록이 다시 나타나지 않게 한다.
+    retrySync();
   };
 
   // 저장/해제 토글
@@ -291,7 +310,7 @@ export default function Home() {
       : [{ ...item, savedAt: new Date().toISOString() }, ...vocab];
     setVocab(next);
     localStorage.setItem(cacheKey(VOCAB_KEY, user), JSON.stringify(next));
-    fetch(`${API_BASE}/api/vocab`, {
+    wakeFetch(`${API_BASE}/api/vocab`, {
       method: exists ? "DELETE" : "POST",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(exists ? { phrase: item.phrase } : item),
@@ -302,7 +321,7 @@ export default function Home() {
     const next = vocab.filter((v) => v.phrase !== phrase);
     setVocab(next);
     localStorage.setItem(cacheKey(VOCAB_KEY, user), JSON.stringify(next));
-    fetch(`${API_BASE}/api/vocab`, {
+    wakeFetch(`${API_BASE}/api/vocab`, {
       method: "DELETE",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ phrase }),
@@ -329,7 +348,7 @@ export default function Home() {
 
     setMeaningLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/api/vocab/translate`, {
+      const res = await wakeFetch(`${API_BASE}/api/vocab/translate`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ phrase: selectedVocab.phrase }),
@@ -339,17 +358,19 @@ export default function Home() {
         throw new Error(json.error || "뜻을 불러오지 못했어요.");
       }
 
+      if (latest.current.user?.id !== user?.id) return;
+
       const meaningKo = json.data.meaningKo;
       const updated = { ...selectedVocab, meaningKo };
       setSelectedVocab(updated);
 
       // localStorage 단어장에도 캐시 저장
-      const next = vocab.map((v) =>
+      const next = latest.current.vocab.map((v) =>
         v.phrase === selectedVocab.phrase ? updated : v,
       );
       setVocab(next);
       localStorage.setItem(cacheKey(VOCAB_KEY, user), JSON.stringify(next));
-      fetch(`${API_BASE}/api/vocab/meaning`, {
+      wakeFetch(`${API_BASE}/api/vocab/meaning`, {
         method: "PATCH",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
@@ -406,10 +427,10 @@ export default function Home() {
 
   const handleDeleteEntry = () => {
     if (!selectedDateKey || !entries[selectedDateKey]) return;
-    const next = { ...entries };
+    const next = { ...latest.current.entries };
     delete next[selectedDateKey];
     persistEntries(next);
-    fetch(`${API_BASE}/api/diaries/${encodeURIComponent(selectedDateKey)}`, {
+    wakeFetch(`${API_BASE}/api/diaries/${encodeURIComponent(selectedDateKey)}`, {
       method: "DELETE",
       headers: getAuthHeaders(),
     }).catch((err) => console.error("diary delete error:", err));
@@ -426,13 +447,14 @@ export default function Home() {
   // 원문 변경만 저장 (첨삭 히스토리는 그대로 유지)
   const updateCurrentEntry = (patch) => {
     if (!selectedDateKey) return;
-    const existing = entries[selectedDateKey] || {};
+    const current = latest.current.entries;
+    const existing = current[selectedDateKey] || {};
     const merged = { ...existing, ...patch };
     persistEntries({
-      ...entries,
+      ...current,
       [selectedDateKey]: merged,
     });
-    fetch(`${API_BASE}/api/diaries/${encodeURIComponent(selectedDateKey)}`, {
+    wakeFetch(`${API_BASE}/api/diaries/${encodeURIComponent(selectedDateKey)}`, {
       method: "PUT",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(merged),
@@ -488,7 +510,7 @@ export default function Home() {
     setError("");
 
     try {
-      const res = await fetch(`${API_BASE}/api/diary/analyze`, {
+      const res = await wakeFetch(`${API_BASE}/api/diary/analyze`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
@@ -502,14 +524,20 @@ export default function Home() {
         throw new Error(json.error || "첨삭 요청에 실패했습니다.");
       }
 
+      if (latest.current.user?.id !== user?.id) return;
+
       // 기존 히스토리 맨 앞에 새 첨삭 누적 (이전 노트·조언 보존)
+      const now = new Date();
       const newRecord = {
-        id: `${Date.now()}`,
-        createdAt: new Date().toISOString(),
+        id: `${now.getTime()}`,
+        createdAt: now.toISOString(),
         plan,
         result: json.data,
       };
-      const nextHistory = [newRecord, ...history];
+      const nextHistory = [
+        newRecord,
+        ...normalizeHistory(latest.current.entries[selectedDateKey]),
+      ];
       setHistory(nextHistory);
       setActiveHistoryIdx(0);
       setActiveTone("casual");
@@ -558,6 +586,7 @@ export default function Home() {
 
   return (
     <div className="journal-shell">
+      <ServerWakeNotice />
       <aside className="forest-rail">
         <div className="rail-top-row">
           <Link
@@ -1141,7 +1170,10 @@ export default function Home() {
             </div>
 
             {vocabTab === "review" ? (
-              <VocabReview onCountChange={setDueCount} />
+              <VocabReview
+                isLoggedIn={Boolean(user)}
+                onCountChange={setDueCount}
+              />
             ) : vocab.length === 0 ? (
               <div className="empty-open">
                 <p>아직 담아둔 표현이 없어요.</p>
@@ -1205,6 +1237,7 @@ export default function Home() {
 
         {view === "report" && (
           <WeeklyReport
+            isLoggedIn={Boolean(user)}
             onGoDiary={() => setView("diary")}
             onGoReview={() => {
               setVocabTab("review");
