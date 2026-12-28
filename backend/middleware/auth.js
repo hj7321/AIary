@@ -30,4 +30,4 @@ function requireAuth(req, res, next) {
   next();
 }
 
-module.exports = { optionalAuth, requireAuth };
+module.exports = { optionalAuth, requireAuth, verifyToken };

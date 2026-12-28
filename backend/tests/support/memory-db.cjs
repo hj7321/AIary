@@ -2,6 +2,7 @@
 // Unknown filters fail loudly so tests cannot silently match the wrong user.
 const Diary = require("../../models/Diary");
 const Vocab = require("../../models/Vocab");
+const AiUsage = require("../../models/AiUsage");
 
 function matches(row, filter) {
   return Object.entries(filter).every(([key, condition]) => {
@@ -94,7 +95,20 @@ function installMemoryDb() {
   }
   install(Diary, diaries, "dateKey");
   install(Vocab, vocab, "phrase");
-  return { diaries, vocab, restore: () => restore.forEach((undo) => undo()) };
+  // AI 사용량은 _id로만 찾고 $inc로만 센다.
+  const usage = new Map();
+  const previousUpdate = Object.getOwnPropertyDescriptor(AiUsage, "findOneAndUpdate");
+  restore.push(() => {
+    if (previousUpdate) Object.defineProperty(AiUsage, "findOneAndUpdate", previousUpdate);
+    else delete AiUsage.findOneAndUpdate;
+  });
+  AiUsage.findOneAndUpdate = ({ _id }, { $inc, $setOnInsert }) => {
+    const row = usage.get(_id) ?? { _id, count: 0, ...$setOnInsert };
+    row.count += $inc.count;
+    usage.set(_id, row);
+    return query(row);
+  };
+  return { diaries, vocab, usage, restore: () => restore.forEach((undo) => undo()) };
 }
 
 module.exports = { installMemoryDb };

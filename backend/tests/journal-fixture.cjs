@@ -8,6 +8,7 @@ const express = require("express");
 const jwt = require("jsonwebtoken");
 const { installMemoryDb } = require("./support/memory-db.cjs");
 const { requireAuth } = require("../middleware/auth");
+const { limitAi } = require("../middleware/aiLimit");
 
 function createFixture() {
   const app = express();
@@ -76,7 +77,7 @@ function createFixture() {
     const { userId, name, email } = req.user;
     res.json({ user: { id: userId, name, email } });
   });
-  app.post("/api/diary/analyze", (req, res) => {
+  app.post("/api/diary/analyze", limitAi("analyze"), (req, res) => {
     const { content, plan } = req.body;
     const corrections = content.split(/(?<=\.)\s+/).map((sentence) => ({
       originalSentence: sentence,
@@ -94,7 +95,7 @@ function createFixture() {
     };
     setTimeout(() => res.json({ status: "success", data }), state.analysis);
   });
-  app.post("/api/vocab/translate", (_req, res) => {
+  app.post("/api/vocab/translate", limitAi("translate"), (_req, res) => {
     res.json({ status: "success", data: { meaningKo: "테스트 뜻" } });
   });
   app.use("/api", (req, res, next) => {

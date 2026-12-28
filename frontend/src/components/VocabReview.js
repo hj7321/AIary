@@ -26,6 +26,7 @@ export default function VocabReview({ isLoggedIn = false, onCountChange }) {
   const [translating, setTranslating] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [meaningError, setMeaningError] = useState("");
 
   const fetchDue = useCallback(async () => {
     const token =
@@ -70,6 +71,7 @@ export default function VocabReview({ isLoggedIn = false, onCountChange }) {
   const handleReveal = async () => {
     if (!current) return;
     setShowAnswer(true);
+    setMeaningError("");
 
     // 한국어 뜻이 비어 있는 오래된 카드면 즉석 번역 후 DB에도 저장
     if (!current.meaningKo) {
@@ -80,8 +82,10 @@ export default function VocabReview({ isLoggedIn = false, onCountChange }) {
           headers: getAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ phrase: current.phrase }),
         });
-        if (res.ok) {
-          const data = await res.json();
+        const data = await res.json();
+        if (!res.ok) {
+          setMeaningError(data.error || "뜻을 불러오지 못했어요.");
+        } else {
           const meaningKo = data.data?.meaningKo || "";
           if (meaningKo) {
             setItems((prev) =>
@@ -94,6 +98,8 @@ export default function VocabReview({ isLoggedIn = false, onCountChange }) {
             }).catch(() => {});
           }
         }
+      } catch {
+        setMeaningError("뜻을 불러오지 못했어요. 연결을 확인해 주세요.");
       } finally {
         setTranslating(false);
       }
@@ -194,7 +200,7 @@ export default function VocabReview({ isLoggedIn = false, onCountChange }) {
             <div className="review-meaning">
               {translating
                 ? "뜻 불러오는 중…"
-                : current.meaningKo || "등록된 뜻이 없습니다."}
+                : current.meaningKo || meaningError || "등록된 뜻이 없습니다."}
             </div>
           )}
         </div>

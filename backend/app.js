@@ -4,6 +4,7 @@ const cors = require("cors");
 const mongoose = require("mongoose");
 
 const { analyzeDiary } = require("./services/llmRouter");
+const { limitAi } = require("./middleware/aiLimit");
 const OpenAI = require("openai");
 const Anthropic = require("@anthropic-ai/sdk");
 
@@ -26,14 +27,9 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-app.post("/api/diary/analyze", async (req, res) => {
+app.post("/api/diary/analyze", limitAi("analyze"), async (req, res) => {
   try {
     const { title, content, plan = "pro" } = req.body;
-    if (!content || !content.trim()) {
-      return res
-        .status(400)
-        .json({ status: "fail", error: "일기 내용을 입력해 주세요." });
-    }
     const result = await analyzeDiary({ title, content: content.trim(), plan });
     return res.json({ status: "success", data: result });
   } catch (err) {
@@ -42,15 +38,9 @@ app.post("/api/diary/analyze", async (req, res) => {
   }
 });
 
-app.post("/api/vocab/translate", async (req, res) => {
+app.post("/api/vocab/translate", limitAi("translate"), async (req, res) => {
   try {
     const { phrase } = req.body;
-    if (!phrase || !phrase.trim()) {
-      return res
-        .status(400)
-        .json({ status: "fail", error: "표현이 비어 있습니다." });
-    }
-
     const prompt = `Translate this English word/phrase/sentence into natural Korean for a Korean English learner. Return ONLY the Korean meaning (1-2 concise lines, no extra notes).\n\n"${phrase.trim()}"`;
 
     if (process.env.ANTHROPIC_API_KEY) {
