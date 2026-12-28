@@ -5,15 +5,19 @@ const { z } = require("zod");
 const FAST_MODEL = process.env.LLM_FAST_MODEL || "gpt-6-luna";
 const PRO_MODEL = process.env.LLM_PRO_MODEL || "claude-sonnet-5-5";
 
+// 첨삭·코치 노트·세 가지 말투를 모두 담을 만큼 잡는다. 실제로 쓴 만큼만 과금된다.
+const MAX_OUTPUT_TOKENS = 16000;
+
+// 빠진 항목을 기본값으로 채우면 잘린 응답이 정상 결과처럼 저장되므로 모두 필수로 둔다.
 const DiaryAnalysisSchema = z.object({
   corrections: z.array(
     z.object({
       originalSentence: z.string(),
       correctedSentence: z.string(),
-      type: z.enum(["grammar", "expression"]).default("grammar"),
+      type: z.enum(["grammar", "expression"]),
       reason: z.string(),
-      similarExpressions: z.array(z.string()).default([]),
-      extraExamples: z.array(z.string()).default([]),
+      similarExpressions: z.array(z.string()),
+      extraExamples: z.array(z.string()),
     }),
   ),
   rewrites: z
@@ -22,11 +26,10 @@ const DiaryAnalysisSchema = z.object({
       professional: z.string(),
       native: z.string(),
     })
-    .nullable()
-    .default(null),
-  comment: z.string().default(""),
-  commentKo: z.string().default(""),
-  grammarPatterns: z.array(z.string()).default([]),
+    .nullable(),
+  comment: z.string(),
+  commentKo: z.string(),
+  grammarPatterns: z.array(z.string()),
 });
 
 const JSON_SCHEMA = {
@@ -94,11 +97,23 @@ Analyze the entire diary as a cohesive story so tense, pronouns, and emotional t
 6. If 3-tone rewrites are requested, fill "rewrites" with casual, professional, and native versions; otherwise set it to null.
 7. Set each correction's "type" to "grammar" if there is an actual grammatical, tense, article, preposition, or word-form error; set it to "expression" if the original sentence is grammatically acceptable and only polished to sound more natural like a native speaker.`;
 
-async function callClaude(userPrompt) {
+// AI가 끝까지 답했고 요청한 항목이 모두 있을 때만 결과로 인정한다.
+function checkAnalysis(input, { complete, wantRewrites }) {
+  const parsed = complete ? DiaryAnalysisSchema.safeParse(input) : null;
+  const { rewrites, comment } = parsed?.data || {};
+  const hasRewrites =
+    rewrites && Object.values(rewrites).every((text) => text.trim());
+  if (!parsed?.success || !comment.trim() || (wantRewrites && !hasRewrites)) {
+    throw new Error("AI 첨삭이 중간에 끊겼어요. 잠시 후 다시 시도해 주세요.");
+  }
+  return parsed.data;
+}
+
+async function callClaude(userPrompt, wantRewrites) {
   const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
   const res = await anthropic.messages.create({
     model: PRO_MODEL,
-    max_tokens: 2048,
+    max_tokens: MAX_OUTPUT_TOKENS,
     system: [
       {
         type: "text",
@@ -111,6 +126,7 @@ async function callClaude(userPrompt) {
         name: "save_diary_analysis",
         description:
           "Save structured diary corrections, 3-tone rewrites, and comment",
+        strict: true,
         input_schema: JSON_SCHEMA,
       },
     ],
@@ -124,24 +140,15 @@ async function callClaude(userPrompt) {
   });
 
   const toolUse = res.content.find((b) => b.type === "tool_use");
-  if (toolUse) {
-    return {
-      ...DiaryAnalysisSchema.parse(toolUse.input),
-      modelUsed: PRO_MODEL,
-    };
-  }
-
-  // 혹시 텍스트로 JSON을 돌려준 경우 안전장치
-  const text = res.content.find((b) => b.type === "text")?.text || "";
-  const match = text.match(/\{[\s\S]*\}/);
-  if (!match) throw new Error("Claude가 구조화된 응답을 반환하지 않았습니다.");
+  const complete = res.stop_reason === "tool_use";
+  if (!complete) console.error("Claude 응답 미완료:", res.stop_reason);
   return {
-    ...DiaryAnalysisSchema.parse(JSON.parse(match[0])),
+    ...checkAnalysis(toolUse?.input, { complete, wantRewrites }),
     modelUsed: PRO_MODEL,
   };
 }
 
-async function callOpenAI(userPrompt) {
+async function callOpenAI(userPrompt, wantRewrites) {
   const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
   const completion = await openai.chat.completions.create({
     model: FAST_MODEL,
@@ -160,8 +167,16 @@ async function callOpenAI(userPrompt) {
     },
   });
 
-  const parsed = JSON.parse(completion.choices[0].message.content);
-  return { ...DiaryAnalysisSchema.parse(parsed), modelUsed: FAST_MODEL };
+  const { finish_reason: reason, message } = completion.choices[0];
+  const complete = reason === "stop" && Boolean(message.content);
+  if (!complete) console.error("OpenAI 응답 미완료:", reason);
+  return {
+    ...checkAnalysis(complete ? JSON.parse(message.content) : null, {
+      complete,
+      wantRewrites,
+    }),
+    modelUsed: FAST_MODEL,
+  };
 }
 
 async function analyzeDiary({ title = "", content, plan = "free" }) {
@@ -185,15 +200,15 @@ async function analyzeDiary({ title = "", content, plan = "free" }) {
 
   if (wantRewrites && hasAnthropic) {
     try {
-      return await callClaude(userPrompt);
+      return await callClaude(userPrompt, wantRewrites);
     } catch (err) {
       if (!hasOpenAI) throw err;
       console.error("Claude 실패, OpenAI로 폴백:", err.message);
     }
   }
 
-  if (hasOpenAI) return callOpenAI(userPrompt);
-  return callClaude(userPrompt);
+  if (hasOpenAI) return callOpenAI(userPrompt, wantRewrites);
+  return callClaude(userPrompt, wantRewrites);
 }
 
-module.exports = { analyzeDiary };
+module.exports = { analyzeDiary, checkAnalysis };
