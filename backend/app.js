@@ -3,10 +3,8 @@ const express = require("express");
 const cors = require("cors");
 const mongoose = require("mongoose");
 
-const { analyzeDiary } = require("./services/llmRouter");
+const { analyzeDiary, translatePhrase } = require("./services/llmRouter");
 const { limitAi } = require("./middleware/aiLimit");
-const OpenAI = require("openai");
-const Anthropic = require("@anthropic-ai/sdk");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -40,42 +38,8 @@ app.post("/api/diary/analyze", limitAi("analyze"), async (req, res) => {
 
 app.post("/api/vocab/translate", limitAi("translate"), async (req, res) => {
   try {
-    const { phrase } = req.body;
-    const prompt = `Translate this English word/phrase/sentence into natural Korean for a Korean English learner. Return ONLY the Korean meaning (1-2 concise lines, no extra notes).\n\n"${phrase.trim()}"`;
-
-    if (process.env.ANTHROPIC_API_KEY) {
-      const anthropic = new Anthropic({
-        apiKey: process.env.ANTHROPIC_API_KEY,
-      });
-      const msg = await anthropic.messages.create({
-        model:
-          process.env.LLM_FAST_MODEL &&
-          process.env.LLM_FAST_MODEL.startsWith("claude")
-            ? process.env.LLM_FAST_MODEL
-            : process.env.LLM_PRO_MODEL || "claude-sonnet-5-5",
-        max_tokens: 200,
-        messages: [{ role: "user", content: prompt }],
-      });
-      const text =
-        msg.content.find((b) => b.type === "text")?.text?.trim() || "";
-      return res.json({ status: "success", data: { meaningKo: text } });
-    }
-
-    if (process.env.OPENAI_API_KEY) {
-      const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-      const completion = await openai.chat.completions.create({
-        model: process.env.LLM_FAST_MODEL || "gpt-6-luna",
-        messages: [{ role: "user", content: prompt }],
-      });
-      return res.json({
-        status: "success",
-        data: { meaningKo: completion.choices[0].message.content.trim() },
-      });
-    }
-
-    return res
-      .status(500)
-      .json({ status: "fail", error: "API 키가 설정되어 있지 않습니다." });
+    const meaningKo = await translatePhrase(req.body.phrase.trim());
+    return res.json({ status: "success", data: { meaningKo } });
   } catch (err) {
     console.error("[/api/vocab/translate]", err);
     return res.status(500).json({ status: "fail", error: err.message });
