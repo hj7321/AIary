@@ -164,3 +164,33 @@
   border-radius: 8px;
   font: inherit;
 }
+
+.failed {
+  color: var(--rose-text);
+}
+
+.failed button {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.conflict {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.conflict > p {
+  margin: 0 0 12px;
+}

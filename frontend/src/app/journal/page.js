@@ -4,6 +4,13 @@ import Link from "next/link";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import Image from "next/image";
 import { createClient, loadAccount } from "@/lib/account.mjs";
+import {
+  createAutosave,
+  isBlank,
+  mergeUnsaved,
+  recordEdit,
+  unsavedStore,
+} from "@/lib/autosave.mjs";
 import { wakeFetch } from "@/lib/serverWake.mjs";
 import DiaryCalendar, { toDateKey } from "@/components/DiaryCalendar";
 import CommunityFeed from "@/components/CommunityFeed";
@@ -12,6 +19,8 @@ import AuthButton from "@/components/AuthButton";
 import {
   DeviceRecords,
   PublicationControls,
+  SaveConflict,
+  SaveStatus,
 } from "@/components/JournalPrivacy";
 import { missedDates } from "@/components/guestImport.mjs";
 import ServerWakeNotice from "@/components/ServerWakeNotice";
@@ -19,6 +28,7 @@ import WeeklyReport from "@/components/WeeklyReport";
 
 const STORAGE_KEY = "aiary_entries_v1";
 const VOCAB_KEY = "aiary_vocab_v1";
+const UNSAVED_KEY = "aiary_unsaved_v1";
 const MIGRATION_KEY = "aiary_pending_migration";
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 const TOKEN_KEY = "aiary_token";
@@ -181,15 +191,27 @@ export default function Home() {
   const [syncFailed, setSyncFailed] = useState(false);
   const [synced, setSynced] = useState(false);
   const [deviceGuest, setDeviceGuest] = useState(null);
+  const [saveState, setSaveState] = useState(null); // { status, message }
+  const [conflicts, setConflicts] = useState({}); // 날짜별로 서버에 있는 다른 글
+  const saver = useRef(null);
 
   const activeRecord = history[activeHistoryIdx] || null;
   const result = activeRecord?.result || null;
 
   // 응답을 기다리는 동안 동기화된 내용을 예전 상태로 덮어쓰지 않도록 최신 값을 읽는다.
-  const latest = useRef({ entries, vocab, user });
+  const latest = useRef({ entries, vocab, user, selectedDateKey });
   useEffect(() => {
-    latest.current = { entries, vocab, user };
-  }, [entries, vocab, user]);
+    latest.current = { entries, vocab, user, selectedDateKey };
+  }, [entries, vocab, user, selectedDateKey]);
+
+  // 탭을 닫거나 다른 앱으로 옮기면 기다리던 저장을 바로 보낸다.
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") saver.current?.flush();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => document.removeEventListener("visibilitychange", onHide);
+  }, []);
 
   const applyAccount = useEffectEvent((data) => {
     const dateKey = selectedDateKey || toDateKey(new Date());
@@ -242,6 +264,9 @@ export default function Home() {
         // 로그인 전이면 이 브라우저의 비회원 기록만 보여주고 서버에는 요청하지 않는다.
         if (!token || !savedUser) {
           setUser(null);
+          setConflicts({});
+          setSaveState(null);
+          saver.current?.stop();
           applyAccount(guest);
           setSyncFailed(false);
           localStorage.removeItem(STORAGE_KEY);
@@ -251,8 +276,17 @@ export default function Home() {
 
         const cache = readAccountCache(savedUser, syncAttempt === 0);
         const migrationKey = cacheKey(MIGRATION_KEY, savedUser);
+        const store = unsavedStore(cacheKey(UNSAVED_KEY, savedUser));
         setUser(savedUser);
-        applyAccount(cache);
+        applyAccount({
+          ...cache,
+          entries: mergeUnsaved(cache.entries, store.read()).entries,
+        });
+
+        // 보내는 중인 글보다 먼저 읽은 목록이 새 글을 되돌리지 않도록 저장을 마친 뒤 불러온다.
+        const stopping = saver.current?.stop();
+        if (saver.current?.userId === savedUser.id) await stopping;
+        if (signal.aborted) return;
 
         // 요청마다 제한 시간을 따로 두어 서버가 깨어나는 시간을 기다린다.
         const request = createClient(API_BASE, {
@@ -271,10 +305,35 @@ export default function Home() {
         );
         if (signal.aborted) return;
 
-        applyAccount(data);
+        const merged = mergeUnsaved(data.entries, store.read());
+        store.write(merged.unsaved);
+        const autosave = createAutosave({
+          userId: savedUser.id,
+          store,
+          held: Object.keys(merged.conflicts),
+          // 다시 동기화하거나 로그아웃해도 보내던 저장은 끊지 않는다.
+          request: createClient(API_BASE, {
+            token,
+            signal: new AbortController().signal,
+            onExpired: () => {},
+          }),
+          onState: (state) => {
+            if (
+              saver.current === autosave &&
+              latest.current.user?.id === savedUser.id
+            ) {
+              setSaveState(state);
+            }
+          },
+        });
+        saver.current = autosave;
+        setSaveState(null);
+        setConflicts(merged.conflicts);
+        applyAccount({ ...data, entries: merged.entries });
+        autosave.retry();
         localStorage.setItem(
           cacheKey(STORAGE_KEY, savedUser),
-          JSON.stringify(data.entries),
+          JSON.stringify(merged.entries),
         );
         localStorage.setItem(
           cacheKey(VOCAB_KEY, savedUser),
@@ -299,8 +358,86 @@ export default function Home() {
   };
 
   const persistEntries = (next) => {
+    // 다음 렌더 전에 이어지는 저장도 이 값을 이어받게 한다.
+    latest.current = { ...latest.current, entries: next };
     setEntries(next);
     localStorage.setItem(cacheKey(STORAGE_KEY, user), JSON.stringify(next));
+  };
+
+  // 바뀐 내용을 이 브라우저에 바로 저장하고, 로그인했으면 서버에도 보낸다.
+  // null이면 일기를 지운다. wait를 생략하면 입력이 멈출 때까지 기다린다.
+  const saveEntry = (dateKey, patch, wait) => {
+    if (!dateKey) return;
+    const current = latest.current.entries;
+    const existing = current[dateKey];
+    const next = { ...current };
+    const merged = patch && {
+      ...existing,
+      ...patch,
+      history: patch.history ?? normalizeHistory(existing),
+    };
+    // 쓰던 글을 모두 지우면 빈 일기를 남기지 않는다.
+    const removed = !merged || isBlank(merged);
+    if (removed) delete next[dateKey];
+    else next[dateKey] = merged;
+    if (removed && !existing) return;
+
+    if (user) {
+      // 동기화 전에는 서버에 어떤 글이 있는지 모르므로 삭제하지 않고 빈 글로 남겨 비교한다.
+      const { title: nextTitle = "", content: nextContent = "", history: nextHistory } =
+        merged || {};
+      const entry =
+        !merged || (removed && synced)
+          ? null
+          : { title: nextTitle, content: nextContent, history: nextHistory };
+      recordEdit(
+        unsavedStore(cacheKey(UNSAVED_KEY, user)),
+        dateKey,
+        entry,
+        existing,
+      );
+      saver.current?.schedule(dateKey, wait);
+    }
+    try {
+      persistEntries(next);
+      if (!user) setSaveState(null);
+    } catch {
+      // 로그인했으면 서버에 저장되므로 비회원에게만 알린다.
+      if (!user) {
+        setSaveState({
+          status: "failed",
+          message: "이 브라우저의 저장 공간이 부족해요. 글을 따로 복사해 두세요.",
+        });
+      }
+    }
+  };
+
+  // 화면의 글과 저장본을 함께 바꾼다.
+  const editDiary = (patch, wait) => {
+    if (patch.title !== undefined) setTitle(patch.title);
+    if (patch.content !== undefined) setContent(patch.content);
+    saveEntry(selectedDateKey, patch, wait);
+  };
+
+  // 다른 기기의 글과 이 기기에서 쓰던 글 중 하나를 고른다.
+  const resolveConflict = (keepMine) => {
+    const dateKey = selectedDateKey;
+    const server = conflicts[dateKey];
+    const rest = { ...conflicts };
+    delete rest[dateKey];
+    setConflicts(rest);
+    if (keepMine) {
+      saver.current?.keepMine(dateKey, server);
+      return;
+    }
+    saver.current?.keepServer(dateKey);
+    persistEntries({ ...latest.current.entries, [dateKey]: server });
+    setTitle(server.title || "");
+    setContent(server.content || "");
+    setHistory(normalizeHistory(server));
+    setActiveHistoryIdx(0);
+    setUndoStack([]);
+    setAppliedNotice("");
   };
 
   const changeAccount = (nextUser) => {
@@ -319,26 +456,14 @@ export default function Home() {
     retrySync();
   };
 
-  const savedEntry = entries[selectedDateKey];
-  const hasDraft =
-    Boolean(title.trim() || content.trim()) &&
-    (title !== (savedEntry?.title || "") ||
-      content !== (savedEntry?.content || ""));
-
   const handleLoginSuccess = (token, userData) => {
-    // 저장 전에 로그인해도 쓰던 글을 비회원 기록에 남겨 가져올 수 있게 한다.
-    if (!user && hasDraft) {
-      persistEntries({
-        ...latest.current.entries,
-        [selectedDateKey]: { ...savedEntry, title, content, history },
-      });
-    }
     localStorage.setItem(TOKEN_KEY, token);
     localStorage.setItem(USER_KEY, JSON.stringify(userData));
     changeAccount(userData);
   };
 
   const handleLogout = async () => {
+    saver.current?.stop(); // 쓰던 글은 로그아웃 전의 토큰으로 마저 보낸다.
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
     localStorage.removeItem(STORAGE_KEY);
@@ -366,7 +491,6 @@ export default function Home() {
       setDeviceGuest(readGuest());
       return;
     }
-    // 아직 저장하지 않고 쓰던 글은 지우지 않는다.
     setHistory([]);
     setUndoStack([]);
     setAppliedNotice("");
@@ -542,6 +666,7 @@ export default function Home() {
       // 공개 글이 남은 채 화면에서만 사라지지 않도록 서버 삭제를 먼저 확인한다.
       try {
         assertSameAccount();
+        await saver.current?.flush();
         await requestAccount(`diaries/${encodeURIComponent(selectedDateKey)}`, {
           method: "DELETE",
         });
@@ -551,14 +676,13 @@ export default function Home() {
       }
       if (latest.current.user?.id !== user?.id) return;
     }
-    const next = { ...latest.current.entries };
-    delete next[selectedDateKey];
-    persistEntries(next);
-    if (user && !publication) {
-      wakeFetch(`${API_BASE}/api/diaries/${encodeURIComponent(selectedDateKey)}`, {
-        method: "DELETE",
-        headers: getAuthHeaders(),
-      }).catch((err) => console.error("diary delete error:", err));
+    if (publication) {
+      saver.current?.drop(selectedDateKey);
+      const next = { ...latest.current.entries };
+      delete next[selectedDateKey];
+      persistEntries(next);
+    } else {
+      saveEntry(selectedDateKey, null, 0);
     }
     setTitle("");
     setContent("");
@@ -568,24 +692,6 @@ export default function Home() {
     setUndoStack([]);
     setAppliedNotice("");
     setDeleteModalOpen(false);
-  };
-
-  // 원문 변경만 저장 (첨삭 히스토리는 그대로 유지)
-  const updateCurrentEntry = (patch) => {
-    if (!selectedDateKey) return;
-    const current = latest.current.entries;
-    const existing = current[selectedDateKey] || {};
-    const merged = { ...existing, ...patch };
-    persistEntries({
-      ...current,
-      [selectedDateKey]: merged,
-    });
-    if (!user) return;
-    wakeFetch(`${API_BASE}/api/diaries/${encodeURIComponent(selectedDateKey)}`, {
-      method: "PUT",
-      headers: getAuthHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(merged),
-    }).catch((err) => console.error("diary save error:", err));
   };
 
   // 다른 탭에서 계정을 바꾸면 토큰도 바뀌므로 화면에 보이는 계정인지 확인한다.
@@ -602,6 +708,8 @@ export default function Home() {
     assertSameAccount();
     let publication;
     try {
+      // 게시한 뒤 도착한 저장이 게시 상태를 다른 글로 보지 않게 먼저 마친다.
+      await saver.current?.flush();
       ({ publication } = await requestAccount(
         `diaries/${encodeURIComponent(dateKey)}/publication`,
         {
@@ -629,8 +737,7 @@ export default function Home() {
   const handleApplyCorrections = (text, label) => {
     if (!text || text === content) return;
     setUndoStack((prev) => [content, ...prev]);
-    setContent(text);
-    updateCurrentEntry({ content: text });
+    editDiary({ content: text }, 0);
     setAppliedNotice(`${label}으로 일기 본문을 변경했어요.`);
   };
 
@@ -642,8 +749,7 @@ export default function Home() {
     }
     const nextText = content.replace(original, corrected);
     setUndoStack((prev) => [content, ...prev]);
-    setContent(nextText);
-    updateCurrentEntry({ content: nextText });
+    editDiary({ content: nextText }, 0);
     setAppliedNotice("선택한 문장을 교정된 표현으로 바꿨어요.");
   };
 
@@ -652,8 +758,7 @@ export default function Home() {
     if (undoStack.length === 0) return;
     const [prevText, ...rest] = undoStack;
     setUndoStack(rest);
-    setContent(prevText);
-    updateCurrentEntry({ content: prevText });
+    editDiary({ content: prevText }, 0);
     setAppliedNotice(rest.length === 0 ? "" : "이전 문장으로 되돌렸어요.");
   };
 
@@ -666,6 +771,7 @@ export default function Home() {
       return;
     }
 
+    const dateKey = selectedDateKey;
     window.speechSynthesis?.cancel();
     setSpeaking(false);
     setShowCommentKo(false);
@@ -688,7 +794,9 @@ export default function Home() {
         throw new Error(json.error || "첨삭 요청에 실패했습니다.");
       }
 
-      if (latest.current.user?.id !== user?.id) return;
+      // 첨삭을 기다리는 동안 계정을 바꾸거나 일기를 지웠으면 되살리지 않는다.
+      const target = latest.current.entries[dateKey];
+      if (latest.current.user?.id !== user?.id || !target) return;
 
       // 기존 히스토리 맨 앞에 새 첨삭 누적 (이전 노트·조언 보존)
       const now = new Date();
@@ -700,17 +808,14 @@ export default function Home() {
       };
       const nextHistory = [
         newRecord,
-        ...normalizeHistory(latest.current.entries[selectedDateKey]),
+        ...normalizeHistory(target),
       ];
+      // 그사이 고친 글은 그대로 두고, 첨삭을 요청한 날짜에만 결과를 더한다.
+      saveEntry(dateKey, { history: nextHistory }, 0);
+      if (latest.current.selectedDateKey !== dateKey) return;
       setHistory(nextHistory);
       setActiveHistoryIdx(0);
       setActiveTone("casual");
-
-      updateCurrentEntry({
-        title: title.trim(),
-        content: content.trim(),
-        history: nextHistory,
-      });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -869,12 +974,7 @@ export default function Home() {
           key={user?.id || "guest"}
           user={user}
           guest={user ? deviceGuest : { entries, vocab }}
-          // 저장하지 않은 글이 있는 날짜도 이미 쓰는 날짜로 본다.
-          entries={
-            hasDraft && !savedEntry
-              ? { ...entries, [selectedDateKey]: { title, content } }
-              : entries
-          }
+          entries={entries}
           vocab={vocab}
           disabled={loading || Boolean(user && !synced)}
           onClearGuest={handleClearGuest}
@@ -896,7 +996,7 @@ export default function Home() {
                 {selectedDateKey ? formatJournalDate(selectedDateKey) : ""}
               </div>
               <div className="journal-top-actions">
-                {entries[selectedDateKey] && (
+                {entries[selectedDateKey] && !conflicts[selectedDateKey] && (
                   <button
                     type="button"
                     className="text-btn danger"
@@ -909,8 +1009,7 @@ export default function Home() {
                   type="button"
                   className="text-btn"
                   onClick={() => {
-                    setTitle(SAMPLE_DIARY.title);
-                    setContent(SAMPLE_DIARY.content);
+                    editDiary(SAMPLE_DIARY);
                     setError("");
                   }}
                 >
@@ -925,16 +1024,22 @@ export default function Home() {
                 className="journal-title-input"
                 placeholder="오늘의 제목을 적어보세요"
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                onChange={(e) => editDiary({ title: e.target.value })}
               />
               <textarea
                 className="journal-body-input"
                 placeholder="Write about your day in English..."
                 value={content}
-                onChange={(e) => setContent(e.target.value)}
+                onChange={(e) => editDiary({ content: e.target.value })}
                 rows={7}
               />
 
+              {conflicts[selectedDateKey] && (
+                <SaveConflict
+                  server={conflicts[selectedDateKey]}
+                  onResolve={resolveConflict}
+                />
+              )}
               {error && <div className="journal-error">{error}</div>}
               {(appliedNotice || undoStack.length > 0) && (
                 <div className="applied-toast row">
@@ -956,16 +1061,39 @@ export default function Home() {
               <div className="journal-toolbar">
                 <div className="toolbar-left">
                   <span className="word-counter">{wordCount} words</span>
-                  <span className="tb-sep" />
-                  <PublicationControls
-                    key={`${user?.id}:${selectedDateKey}`}
-                    user={user}
-                    dateKey={selectedDateKey}
-                    entry={entries[selectedDateKey]}
-                    disabled={loading || !synced}
-                    onPublish={() => savePublication("PUT")}
-                    onUnpublish={() => savePublication("DELETE")}
+                  <SaveStatus
+                    state={
+                      conflicts[selectedDateKey]
+                        ? null
+                        : user && !synced
+                          ? entries[selectedDateKey] && { status: "local" }
+                          : saveState
+                    }
+                    onRetry={user ? () => saver.current?.retry() : null}
                   />
+                  <span className="tb-sep" />
+                  {/* 로그인 여부를 확인하기 전에는 비회원 안내를 보이지 않는다. */}
+                  {selectedDateKey && (
+                    <PublicationControls
+                      key={`${user?.id}:${selectedDateKey}`}
+                      user={user}
+                      dateKey={selectedDateKey}
+                      entry={entries[selectedDateKey]}
+                      blocked={
+                        conflicts[selectedDateKey]
+                          ? "저장할 글을 먼저 골라 주세요."
+                          : syncFailed
+                            ? "서버와 동기화되면 게시할 수 있어요."
+                            : !synced
+                              ? "기록을 불러온 뒤 게시할 수 있어요."
+                              : loading
+                                ? "첨삭이 끝나면 게시할 수 있어요."
+                                : ""
+                      }
+                      onPublish={() => savePublication("PUT")}
+                      onUnpublish={() => savePublication("DELETE")}
+                    />
+                  )}
                 </div>
 
                 <div className="toolbar-right">
@@ -1057,37 +1185,39 @@ export default function Home() {
                 )}
 
                 {/* AI Coach's Note + 한국어 해석 토글 */}
-                <div className="coach-quote">
-                  <div className="coach-top">
-                    <span className="quote-label">AI Coach’s Note</span>
-                    {result.commentKo && (
-                      <button
-                        type="button"
-                        className={
-                          showCommentKo
-                            ? "outline-btn active mini"
-                            : "outline-btn mini"
-                        }
-                        onClick={() => setShowCommentKo((prev) => !prev)}
-                      >
-                        {showCommentKo ? "해석 숨기기" : "한국어 해석"}
-                      </button>
+                {result.comment && (
+                  <div className="coach-quote">
+                    <div className="coach-top">
+                      <span className="quote-label">AI Coach’s Note</span>
+                      {result.commentKo && (
+                        <button
+                          type="button"
+                          className={
+                            showCommentKo
+                              ? "outline-btn active mini"
+                              : "outline-btn mini"
+                          }
+                          onClick={() => setShowCommentKo((prev) => !prev)}
+                        >
+                          {showCommentKo ? "해석 숨기기" : "한국어 해석"}
+                        </button>
+                      )}
+                    </div>
+                    <p>{result.comment}</p>
+                    {showCommentKo && result.commentKo && (
+                      <p className="coach-ko">{result.commentKo}</p>
+                    )}
+                    {result.grammarPatterns?.length > 0 && (
+                      <div className="tag-strip">
+                        {result.grammarPatterns.map((tag) => (
+                          <span key={tag} className="sage-tag">
+                            #{tag}
+                          </span>
+                        ))}
+                      </div>
                     )}
                   </div>
-                  <p>{result.comment}</p>
-                  {showCommentKo && result.commentKo && (
-                    <p className="coach-ko">{result.commentKo}</p>
-                  )}
-                  {result.grammarPatterns?.length > 0 && (
-                    <div className="tag-strip">
-                      {result.grammarPatterns.map((tag) => (
-                        <span key={tag} className="sage-tag">
-                          #{tag}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                )}
 
                 {/* 3톤 리라이팅 */}
                 {result.rewrites ? (
@@ -1167,8 +1297,9 @@ export default function Home() {
                   </div>
                 ) : (
                   <div className="tone-locked">
-                    Pro 3톤 모드에서 일상·비즈니스·고급 이디엄 버전을 비교할 수
-                    있어요.
+                    {activeRecord?.plan === "pro"
+                      ? "이 첨삭은 중간에 끊겨 세 가지 말투가 빠졌어요. ‘첨삭받기’를 다시 누르면 새로 만들어요."
+                      : "Pro 3톤 모드에서 일상·비즈니스·고급 이디엄 버전을 비교할 수 있어요."}
                   </div>
                 )}
 
