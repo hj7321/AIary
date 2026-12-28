@@ -82,7 +82,7 @@ export default function VocabReview({ isLoggedIn = false, onCountChange }) {
         });
         if (res.ok) {
           const data = await res.json();
-          const meaningKo = data.meaningKo || "";
+          const meaningKo = data.data?.meaningKo || "";
           if (meaningKo) {
             setItems((prev) =>
               prev.map((it, idx) => (idx === 0 ? { ...it, meaningKo } : it)),
