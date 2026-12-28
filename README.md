@@ -97,8 +97,10 @@ aiary/
 │   ├── .env                 # (Git 제외) 백엔드 환경변수
 │   ├── app.js               # Express 서버 진입점 (/api/health, /api/diary/analyze, /api/vocab/translate)
 │   ├── middleware/
+│   │   ├── aiLimit.js       # AI 호출 횟수 · 글 길이 제한 미들웨어
 │   │   └── auth.js          # JWT optionalAuth / requireAuth 미들웨어
 │   ├── models/
+│   │   ├── AiUsage.js       # 하루 AI 호출 횟수 (자동 삭제)
 │   │   ├── Diary.js         # 일기 및 첨삭 히스토리 스키마
 │   │   ├── User.js          # Google 사용자 스키마
 │   │   └── Vocab.js         # 단어장 및 ts-fsrs 복습 상태 스키마
@@ -184,8 +186,8 @@ npm run dev
 | Method | Endpoint | 설명 | 
 | ----- | ----- | ----- | 
 | `GET` | `/api/health` | 서버 및 MongoDB 연결 상태 확인 | 
-| `POST` | `/api/diary/analyze` | 영어 일기 첨삭 (문법/표현 구분, 3톤 리라이팅, AI 코멘트) | 
-| `POST` | `/api/vocab/translate` | 단어장 표현 한국어 뜻 번역 | 
+| `POST` | `/api/diary/analyze` | 영어 일기 첨삭 (문법/표현 구분, 3톤 리라이팅, AI 코멘트). 하루 회원 30회 · 비회원 5회, 본문 2,000자 | 
+| `POST` | `/api/vocab/translate` | 단어장 표현 한국어 뜻 번역. 하루 회원 100회 · 비회원 20회, 300자 | 
 | `POST` | `/api/auth/google` | Google ID 토큰 검증 및 JWT 발급 | 
 | `GET` | `/api/auth/me` | 현재 로그인 사용자 정보 조회 | 
 | `GET` | `/api/diaries` | 내 일기 전체 조회 | 

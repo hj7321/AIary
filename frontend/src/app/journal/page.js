@@ -33,6 +33,7 @@ const MIGRATION_KEY = "aiary_pending_migration";
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 const TOKEN_KEY = "aiary_token";
 const USER_KEY = "aiary_user";
+const MAX_ANALYZE_LENGTH = 2000; // 서버의 middleware/aiLimit.js와 같은 값
 
 function readCache(key, fallback) {
   try {
@@ -762,6 +763,8 @@ export default function Home() {
     setAppliedNotice(rest.length === 0 ? "" : "이전 문장으로 되돌렸어요.");
   };
 
+  const contentLength = content.trim().length;
+  const tooLong = contentLength > MAX_ANALYZE_LENGTH;
   const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0;
 
   const handleAnalyze = async (e) => {
@@ -1040,6 +1043,13 @@ export default function Home() {
                   onResolve={resolveConflict}
                 />
               )}
+              {tooLong && (
+                <div id="analyze-too-long" className="journal-error" role="status">
+                  첨삭은 {MAX_ANALYZE_LENGTH.toLocaleString()}자까지 받을 수
+                  있어요. 지금은 {contentLength.toLocaleString()}자예요. 저장과
+                  게시는 그대로 할 수 있어요.
+                </div>
+              )}
               {error && <div className="journal-error">{error}</div>}
               {(appliedNotice || undoStack.length > 0) && (
                 <div className="applied-toast row">
@@ -1139,7 +1149,8 @@ export default function Home() {
                   <button
                     type="submit"
                     className="forest-btn"
-                    disabled={loading}
+                    disabled={loading || tooLong}
+                    aria-describedby={tooLong ? "analyze-too-long" : undefined}
                   >
                     {loading ? "읽고 다듬는 중..." : "첨삭받기"}
                   </button>
